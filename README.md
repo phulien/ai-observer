@@ -64,3 +64,7 @@ To change the code, read [Development](docs/development.md).
 ## Credits
 
 The independent count uses the word pieces and rules of [ctok](https://github.com/sanderland/ctok) by Sander Land, under the [MIT License](src/ctok/LICENSE).
+
+## License
+
+[MIT](LICENSE)
