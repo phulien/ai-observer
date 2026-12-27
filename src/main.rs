@@ -99,12 +99,8 @@ enum Command {
 
 fn run(args: Args) -> store::Result<()> {
     let home = std::env::home_dir().ok_or("can't find your home folder")?;
-    let mut logs =
-        vec![args.logs.unwrap_or_else(|| home.join(".claude/projects"))];
     let codex_home = args.codex_home.unwrap_or_else(|| home.join(".codex"));
     let codex_settings = codex_home.join("config.toml");
-    // Missing without Codex, or before its first use.
-    logs.extend(Some(codex_home.join("sessions")).filter(|f| f.is_dir()));
     let path = args.db.unwrap_or_else(|| home.join(DEFAULT_DB));
     let certificate = path.with_file_name("certificate.pem");
     let settings = args
@@ -129,11 +125,20 @@ fn run(args: Args) -> store::Result<()> {
         let certificate = proxy::certificate(&certificate)?;
         return proxy::serve(db, args.port, args.server, certificate);
     }
-    if let Command::Watch = args.command {
-        return watch::run(&mut db, &logs, args.port);
-    }
     if let Command::Reset = args.command {
         return store::reset(&mut db);
+    }
+
+    // A missing default is normal, but a path given by the user must work.
+    if let Some(folder) = &args.logs {
+        std::fs::read_dir(folder)
+            .map_err(|e| format!("can't read {}: {e}", folder.display()))?;
+    }
+    let mut logs =
+        vec![args.logs.unwrap_or_else(|| home.join(".claude/projects"))];
+    logs.extend(Some(codex_home.join("sessions")).filter(|f| f.is_dir()));
+    if let Command::Watch = args.command {
+        return watch::run(&mut db, &logs, args.port);
     }
     let logs = store::find_logs(&logs)?;
     store::sync(&mut db, &logs, &mut HashMap::new())?;
@@ -154,10 +159,12 @@ fn run(args: Args) -> store::Result<()> {
         Command::Compare => reports::compare(&db, args.lines),
         Command::Check => {
             let claude = args.claude.or_else(|| check::find_claude(&home));
-            let claude = claude.ok_or("can't find Claude Code")?;
             let path = path.canonicalize()?;
             let folder = path.parent().unwrap_or(&home);
-            let mut agents = vec![Agent::Claude(claude)];
+            let mut agents = Vec::new();
+            if let Some(program) = claude {
+                agents.push(Agent::Claude(program));
+            }
             let codex = args.codex.or_else(|| check::find_codex(&home));
             if let Some(program) = codex.filter(|_| codex_home.is_dir()) {
                 agents.push(Agent::Codex {
@@ -165,6 +172,9 @@ fn run(args: Args) -> store::Result<()> {
                     home: codex_home,
                     model: settings::codex_model(&codex_settings),
                 });
+            }
+            if agents.is_empty() {
+                return Err("can't find Claude Code or Codex".into());
             }
             // If one fails, the other still counts.
             let results: Vec<_> = agents

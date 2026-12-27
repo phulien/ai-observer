@@ -12,6 +12,8 @@ use chrono::{TimeDelta, Timelike, Utc};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 
+const CLAUDE_LOGS: &str = ".claude/projects";
+
 struct Setup {
     folder: PathBuf,
 }
@@ -21,7 +23,7 @@ impl Setup {
     fn new(name: &str) -> Setup {
         let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
         let _ = fs::remove_dir_all(&folder);
-        fs::create_dir_all(folder.join("logs/project")).unwrap();
+        fs::create_dir_all(folder.join(CLAUDE_LOGS).join("project")).unwrap();
         let setup = Setup { folder };
         setup.run("week"); // creates the database
         setup.change("INSERT INTO runs VALUES (0, NULL)");
@@ -34,7 +36,7 @@ impl Setup {
     }
 
     fn append(&self, file: &str, text: &str) {
-        let path = self.folder.join("logs/project").join(file);
+        let path = self.folder.join(CLAUDE_LOGS).join("project").join(file);
         OpenOptions::new()
             .append(true)
             .create(true)
@@ -55,10 +57,9 @@ impl Setup {
             .arg(report)
             .arg("--db")
             .arg(self.folder.join("data/numbers.db"))
-            .arg("--logs")
-            .arg(self.folder.join("logs"))
             .arg("--codex-home")
             .arg(self.folder.join("codex"))
+            .env("HOME", &self.folder)
             .env("TZ", zone)
             .output()
             .unwrap();
@@ -252,9 +253,10 @@ fn totals_survive_deleted_and_rewritten_logs() {
         &(line("B", "11:00:00", "s1", 10) + &line("C", "12:00:00", "s1", 10)),
     );
     assert_eq!(s.calls().len(), 3);
-    fs::remove_file(s.folder.join("logs/project/a.jsonl")).unwrap();
+    fs::remove_file(s.folder.join(CLAUDE_LOGS).join("project/a.jsonl"))
+        .unwrap();
     fs::write(
-        s.folder.join("logs/project/b.jsonl"),
+        s.folder.join(CLAUDE_LOGS).join("project/b.jsonl"),
         line("D", "13:00:00", "s1", 10),
     )
     .unwrap();
@@ -285,7 +287,7 @@ fn lines_that_cannot_be_read_are_tried_again() {
         assert_eq!(s.calls(), ["3 3 20 4"]);
     }
     // The same size, so only a retry can find it.
-    let log = s.folder.join("logs/project/a.jsonl");
+    let log = s.folder.join(CLAUDE_LOGS).join("project/a.jsonl");
     fs::write(log, good + &line("B", "11:00:00", "s1", 20)).unwrap();
     assert_eq!(s.calls(), ["3 3 10 4", "3 3 20 4"]);
     assert_eq!(s.run("calls").1, "");
@@ -366,8 +368,9 @@ fn todays_end_is_predicted_from_the_last_14_days() {
 
 /// Codex counts the cached tokens as part of the input.
 #[test]
-fn calls_of_codex_are_read_from_its_log() {
+fn calls_of_codex_are_read_without_claude_logs() {
     let s = Setup::new("codex");
+    fs::remove_dir_all(s.folder.join(CLAUDE_LOGS)).unwrap();
     let folder = s.folder.join("codex/sessions/2026/12/26");
     fs::create_dir_all(&folder).unwrap();
     let line = |kind: &str, payload: Value| {

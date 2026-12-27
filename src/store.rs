@@ -341,11 +341,11 @@ pub fn add_observed(
     Ok(())
 }
 
-/// Finds the logs of the agents, also in the folders inside.
+/// Finds the logs of the agents, skipping folders that do not exist yet.
 pub fn find_logs(folders: &[PathBuf]) -> Result<Vec<PathBuf>> {
     let mut logs = Vec::new();
     for folder in folders {
-        add_logs(folder, &mut logs)
+        unless_deleted(add_logs(folder, &mut logs))
             .map_err(|e| format!("can't read {}: {e}", folder.display()))?;
     }
     Ok(logs)
