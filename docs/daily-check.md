@@ -14,4 +14,4 @@ It uses about 11,000 tokens of your Claude plan a day, and about as many of your
 
 A check that fails saves nothing, so it can run again on the same day. If only Codex fails, the result of Claude still counts, and the other way around. To see why it failed, read `check.log`, next to the [database](data.md).
 
-The check looks for Claude Code and Codex in `~/.local/bin` and `/opt/homebrew/bin`, and then in the Claude and ChatGPT desktop apps. Without Codex, it checks only Claude.
+The check looks for Claude Code and Codex in `~/.local/bin` and `/opt/homebrew/bin`, and then in the Claude and ChatGPT desktop apps. It runs for whichever of the two agents are available.
