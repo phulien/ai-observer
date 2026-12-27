@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use chrono::{TimeDelta, Timelike, Utc};
 use rusqlite::Connection;
-use serde_json::json;
+use serde_json::{Value, json};
 
 struct Setup {
     folder: PathBuf,
@@ -57,6 +57,8 @@ impl Setup {
             .arg(self.folder.join("data/numbers.db"))
             .arg("--logs")
             .arg(self.folder.join("logs"))
+            .arg("--codex-home")
+            .arg(self.folder.join("codex"))
             .env("TZ", zone)
             .output()
             .unwrap();
@@ -360,4 +362,56 @@ fn todays_end_is_predicted_from_the_last_14_days() {
          INSERT INTO runs VALUES ((unixepoch() - 4 * 86400) * 1000, NULL)",
     );
     assert!(too_short());
+}
+
+/// Codex counts the cached tokens as part of the input.
+#[test]
+fn calls_of_codex_are_read_from_its_log() {
+    let s = Setup::new("codex");
+    let folder = s.folder.join("codex/sessions/2026/12/26");
+    fs::create_dir_all(&folder).unwrap();
+    let line = |kind: &str, payload: Value| {
+        let time = "2026-12-26T10:00:00.000Z";
+        json!({"timestamp": time, "type": kind, "payload": payload}).to_string()
+            + "\n"
+    };
+    let call = |id: &str, model: Option<&str>| {
+        line(
+            "token_usage_record",
+            json!({
+                "response_id": id, "session_id": "s1", "thread_id": "s1",
+                "model": model,
+                "usage": {
+                    "input_tokens": 100, "cached_input_tokens": 60,
+                    "cache_write_input_tokens": 10, "output_tokens": 9,
+                    "reasoning_output_tokens": 4, "total_tokens": 109,
+                },
+            }),
+        )
+    };
+    let file = folder.join("rollout-1.jsonl");
+    let start = line(
+        "session_meta",
+        json!({"cwd": "/x/proj", "originator": "codex_exec"}),
+    );
+    let text = json!({"role": "assistant", "content": "SECRET"});
+    let start = start + &line("response_item", text);
+    fs::write(&file, start.clone() + &call("resp_1", Some("gpt"))).unwrap();
+    assert_eq!(s.calls(), ["40 60 9 4"]);
+
+    // The rest of the log does not repeat the folder.
+    let more = start + &call("resp_1", Some("gpt")) + &call("resp_2", None);
+    fs::write(&file, more).unwrap();
+    let (sessions, errors) = s.run("sessions");
+    assert_eq!(errors, "");
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0][7..9], ["proj", "2"], "{sessions:?}");
+
+    // Older versions do not log the model, but the proxy knows it.
+    s.change(
+        "INSERT INTO observed VALUES
+             ('resp_2', 1, 'gpt', 1, 30, 10, 60, 9, 4, 1, 1, 1, 1)",
+    );
+    let calls = s.run("calls").0;
+    assert!(calls.iter().all(|call| call[3] == "gpt"), "{calls:?}");
 }

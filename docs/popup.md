@@ -7,7 +7,7 @@ The popup floats above your other windows and never takes the keyboard.
 ## Use it
 
 - Click the popup to see it clearly. It is see-through until then, and again when the mouse leaves.
-- After that click, click the name for another model, or the period for another period.
+- After that click, click the name for another agent or model, or the period for another period.
 - Also after that click, click a bar or the characters per token to open its [chart](#charts). Click it again to close the chart.
 - Also after that click, click the arrow in the top right corner to [set all numbers to zero](#what-counts).
 - Also after that click, hold the mouse over a part to read what it means and the exact number.
@@ -17,15 +17,17 @@ The popup floats above your other windows and never takes the keyboard.
 
 ## What it shows
 
-| Part                 | Meaning                                                                                                      |
-|----------------------|--------------------------------------------------------------------------------------------------------------|
-| Face                 | Awake while Claude works, and worried if there is a warning                                                  |
-| Verified             | The share of the calls that the proxy saw. "log only" means that the numbers come only from Claude's own log |
-| Input                | New text that was sent to Claude, also from files and tools                                                  |
-| Cached               | Earlier text that Claude read again. Each call reads the whole conversation, so this number grows fast       |
-| Output               | Claude's replies. The lighter part is thinking                                                               |
-| Characters per token | How much text one token stands for, in the new text (`in`) and in the replies (`out`)                        |
-| Last call            | The new input and the output of the last call                                                                |
+| Part                 | Meaning                                                                                                         |
+|----------------------|-----------------------------------------------------------------------------------------------------------------|
+| Face                 | Awake while an agent works, and worried if there is a warning                                                   |
+| Verified             | The share of the calls that the proxy saw. "log only" means that the numbers come only from the agent's own log |
+| Input                | New text that was sent, also from files and tools                                                               |
+| Cached               | Earlier text that the model read again. Each call reads the whole conversation, so this number grows fast       |
+| Output               | The replies. The lighter part is thinking                                                                       |
+| Characters per token | How much text one token stands for, in the new text (`in`) and in the replies (`out`)                           |
+| Last call            | The new input and the output of the last call                                                                   |
+
+`All models` holds Claude Code and Codex together. If you use both, there is also a sum for `Claude` and for `Codex`.
 
 The numbers are tokens. `k` is a thousand and `M` is a million. A full bar is your busiest session or day in 30 days, your busiest week in 90 days, or your busiest month in a year.
 
@@ -58,6 +60,6 @@ With a warning, the face is worried and the popup is easier to see. Hold the mou
 - The proxy is not running.
 - The same text costs more or fewer tokens than before.
 - The log and the server had different numbers for a call in the last hour.
-- A reply was cut off in the last hour. The server reports too few tokens for it.
-- Some lines in Claude's log could not be read, so the totals can be too low.
+- A reply was cut off in the last hour. The server reports too few tokens for it, and none for Codex.
+- Some lines in a log could not be read, so the totals can be too low.
 - The program that sends the numbers to the popup stopped. The popup starts it again.

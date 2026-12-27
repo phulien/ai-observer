@@ -6,16 +6,32 @@ use serde_json::Value;
 
 use crate::tokens;
 
-#[derive(Default)]
 pub struct Count {
     pub chars: i64,
     pub tokens: i64,
+    tokenizer: fn(&str) -> i64,
 }
 
 impl Count {
+    fn new(tokenizer: fn(&str) -> i64) -> Count {
+        Count {
+            chars: 0,
+            tokens: 0,
+            tokenizer,
+        }
+    }
+
     pub fn add(&mut self, text: &str) {
         self.chars += text.chars().count() as i64;
-        self.tokens += tokens::count(text);
+        self.tokens += (self.tokenizer)(text);
+    }
+
+    /// Adds a text, or a list of parts of which some are text.
+    fn add_parts(&mut self, content: &Value) {
+        self.add(text(content));
+        for part in list(content) {
+            self.add(text(&part["text"]));
+        }
     }
 }
 
@@ -27,11 +43,45 @@ pub struct Sent {
     pub previous: Option<String>,
 }
 
-/// Counts the text in a request to `/v1/messages`.
+/// Counts the text in a request from Claude Code or Codex.
 /// It leaves out images, files and hidden thinking, which are not text.
 pub fn request(body: &[u8]) -> Option<Sent> {
     let body: Value = serde_json::from_slice(body).ok()?;
-    let mut count = Count::default();
+    if body["input"].is_array() {
+        Some(codex_request(&body))
+    } else {
+        claude_request(&body)
+    }
+}
+
+/// Counts a request to OpenAI's `/responses`.
+fn codex_request(body: &Value) -> Sent {
+    let mut count = Count::new(tokens::count_openai);
+    let previous = body["previous_response_id"].as_str().map(String::from);
+    // As with Claude, a later call only repeats these.
+    if previous.is_none() {
+        count.add(text(&body["instructions"]));
+        for tool in list(&body["tools"]) {
+            count.add(&tool.to_string());
+        }
+    }
+    for item in list(&body["input"]) {
+        count.add_parts(&item["content"]);
+        // A tool call, and what the tool returned.
+        count.add(text(&item["name"]));
+        count.add(text(&item["arguments"]));
+        count.add(text(&item["input"]));
+        count.add_parts(&item["output"]);
+        for tool in list(&item["tools"]) {
+            count.add(&tool.to_string());
+        }
+    }
+    Sent { count, previous }
+}
+
+/// Counts a request to Anthropic's `/v1/messages`.
+fn claude_request(body: &Value) -> Option<Sent> {
+    let mut count = Count::new(tokens::count);
     // A later call can repeat the tools and the system text. The server
     // counted them before, so they add nothing.
     let previous = body["thread"]["previous_message_id"].as_str();
@@ -93,9 +143,10 @@ fn text(value: &Value) -> &str {
     value.as_str().unwrap_or("")
 }
 
-/// The usage that the server reports, in its own words.
+/// The usage that the server reports, in Anthropic's words.
 #[derive(Default)]
 pub struct Usage {
+    /// Neither read from nor written to the cache.
     pub input: i64,
     pub cache_write: i64,
     pub cache_read: i64,
@@ -116,6 +167,27 @@ impl Usage {
         set(&mut self.output, &usage["output_tokens"]);
         set(&mut self.thinking, &details["thinking_tokens"]);
     }
+
+    fn from_openai(usage: &Value) -> Usage {
+        let number = |value: &Value| value.as_i64().unwrap_or(0);
+        let details = &usage["input_tokens_details"];
+        Usage {
+            input: number(&usage["input_tokens"]),
+            cache_write: number(&details["cache_write_tokens"]),
+            cache_read: number(&details["cached_tokens"]),
+            output: number(&usage["output_tokens"]),
+            thinking: number(
+                &usage["output_tokens_details"]["reasoning_tokens"],
+            ),
+        }
+        .without_cache_in_input()
+    }
+
+    /// OpenAI's input includes the cached tokens, and Anthropic's does not.
+    pub fn without_cache_in_input(mut self) -> Usage {
+        self.input -= self.cache_write + self.cache_read;
+        self
+    }
 }
 
 /// Reads a reply as it passes through, either streamed or in one piece.
@@ -129,6 +201,7 @@ pub struct Reply {
     streamed: bool,
     unread: Vec<u8>,
     visible: String,
+    from_openai: bool,
 }
 
 impl Reply {
@@ -162,12 +235,16 @@ impl Reply {
             let body = std::mem::take(&mut self.unread);
             self.event(&body);
         }
-        let mut count = Count::default();
+        let mut count = Count::new(if self.from_openai {
+            tokens::count_openai
+        } else {
+            tokens::count
+        });
         count.add(&self.visible);
         count
     }
 
-    fn event(&mut self, json: &[u8]) {
+    pub fn event(&mut self, json: &[u8]) {
         let Ok(event) = serde_json::from_slice::<Value>(json) else {
             return;
         };
@@ -185,6 +262,28 @@ impl Reply {
             }
             Some("message_delta") => self.usage.update(&event["usage"]),
             Some("message_stop") => self.complete = true,
+            // From here on, OpenAI's events.
+            Some("response.created") => {
+                let response = &event["response"];
+                self.id = response["id"].as_str().map(String::from);
+                self.model = response["model"].as_str().map(String::from);
+                self.from_openai = true;
+            }
+            Some("response.output_item.added") => {
+                self.visible += text(&event["item"]["name"]);
+            }
+            Some(
+                "response.output_text.delta"
+                | "response.function_call_arguments.delta"
+                | "response.custom_tool_call_input.delta",
+            ) => self.visible += text(&event["delta"]),
+            // An incomplete reply reached a limit, but its usage is right.
+            Some("response.completed" | "response.incomplete") => {
+                let usage = &event["response"]["usage"];
+                self.usage = Usage::from_openai(usage);
+                // Without usage, the zeros are not the server's numbers.
+                self.complete = usage.is_object();
+            }
             _ => {}
         }
     }
@@ -218,7 +317,7 @@ mod tests {
     use serde_json::json;
 
     fn count(text: &str) -> (i64, i64) {
-        let mut count = Count::default();
+        let mut count = Count::new(tokens::count);
         count.add(text);
         (count.chars, count.tokens)
     }
@@ -281,6 +380,50 @@ mod tests {
         let sent = request(body.to_string().as_bytes()).unwrap();
         let found = r#"{"name":"b","defer_loading":true}"#;
         assert_eq!(sent.count.chars, found.len() as i64);
+    }
+
+    #[test]
+    fn every_text_in_a_codex_request_is_counted_once() {
+        let mut body = json!({
+            "instructions": "abc",
+            "tools": [{"name": "a"}],
+            "input": [
+                {"type": "additional_tools", "tools": [{"name": "b"}]},
+                {"type": "message", "role": "user", "content": [
+                    {"type": "input_text", "text": "xin chào"},
+                    {"type": "input_image", "image_url": "hidden"},
+                ]},
+                {"type": "reasoning", "encrypted_content": "hidden"},
+                {"type": "function_call", "name": "f", "arguments": "{}"},
+                {"type": "function_call_output", "output": "hello"},
+                {"type": "custom_tool_call", "name": "g", "input": "ls"},
+                {"type": "custom_tool_call_output", "output": [
+                    {"type": "input_text", "text": "file"},
+                ]},
+            ],
+        });
+        let tool = r#"{"name":"a"}"#.len() as i64;
+        let count = |body: &Value| {
+            let sent = request(body.to_string().as_bytes()).unwrap();
+            (sent.count.chars, sent.previous)
+        };
+        let new = tool + 8 + 1 + 2 + 5 + 1 + 2 + 4;
+        assert_eq!(count(&body), (3 + tool + new, None));
+        body["previous_response_id"] = "r1".into();
+        assert_eq!(count(&body), (new, Some("r1".into())));
+    }
+
+    #[test]
+    fn a_codex_reply_without_usage_is_not_complete() {
+        for (usage, complete) in
+            [(json!(null), false), (json!({"input_tokens": 1}), true)]
+        {
+            let mut reply = Reply::new(true);
+            let event = json!({"type": "response.incomplete",
+                "response": {"usage": usage}});
+            reply.event(event.to_string().as_bytes());
+            assert_eq!(reply.complete, complete);
+        }
     }
 
     #[test]

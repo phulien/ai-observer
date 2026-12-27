@@ -1,4 +1,4 @@
-// A small floating window that shows how many tokens Claude uses.
+// A small floating window that shows how many tokens Claude Code and Codex use.
 // It only draws the numbers that `token-recount watch` prints.
 
 import AppKit
@@ -29,7 +29,9 @@ struct Change: Decodable {
 
 struct Period: Decodable {
     let name: String
-    let models: [String: Usage]  // those in use, and "" for all of them
+    // Those in use, "claude" and "codex" for all models of one agent, and ""
+    // for all of them.
+    let models: [String: Usage]
 }
 
 struct LastCall: Decodable {
@@ -135,7 +137,12 @@ final class Numbers: ObservableObject {
     }
 
     func nextModel() {
-        model = after(model, in: current?.models.keys.sorted() ?? [])
+        var names = current?.models.keys.sorted() ?? []
+        // With only one agent, its sum is the same as that of all models.
+        if !agents.allSatisfy(names.contains) {
+            names.removeAll(where: agents.contains)
+        }
+        model = after(model, in: names)
         UserDefaults.standard.set(model, forKey: "model")
     }
 
@@ -151,13 +158,25 @@ final class Numbers: ObservableObject {
     }
 }
 
-/// "claude-sonnet-5-6" becomes "Sonnet 5.6".
+let agents = ["claude", "codex"]
+
+func agent(_ model: String) -> String {
+    model.hasPrefix("claude") ? "claude" : "codex"
+}
+
+/// "claude-sonnet-5-6" becomes "Claude · Sonnet 5.6", and "gpt-6-luna" becomes
+/// "GPT-6-Luna", as each company writes it.
 func title(_ model: String) -> String {
+    if model == "" { return "All models" }
+    if agents.contains(model) { return model.capitalized }
     var parts = model.split(separator: "-").map(String.init)
-    if parts.first == "claude" { parts.removeFirst() }
+    if agent(model) == "codex" {
+        let name = parts.map { $0 == "gpt" ? "GPT" : $0.capitalized }
+        return name.joined(separator: "-")
+    }
+    parts.removeFirst()
     parts.removeAll { $0.count == 8 && Int($0) != nil }  // a date
-    guard let name = parts.first else { return "All models" }
-    return name.capitalized + " "
+    return "Claude · " + (parts.first ?? "").capitalized + " "
         + parts.dropFirst().joined(separator: ".")
 }
 
@@ -413,15 +432,15 @@ struct Popup: View {
                     .foregroundStyle(warnings.isEmpty ? .primary : Color.orange)
                     .help(warnings.isEmpty
                         ? "No warnings" : warnings.joined(separator: "\n"))
-                Text("Claude · \(title(numbers.model))").bold()
+                Text(title(numbers.model)).bold().lineLimit(1)
                     .onTapGesture { numbers.nextModel() }
                     .help("Click for another model")
                 Spacer()
                 Text(source).foregroundStyle(.secondary)
                     .help("The proxy saw \(usage.verified) of "
                         + "\(usage.calls) calls, so their numbers come from "
-                        + "Anthropic's server. The others come only from "
-                        + "Claude's own log.\(since)")
+                        + "the server. The others come only from the log of "
+                        + "Claude Code or Codex.\(since)")
                 Button { numbers.reset() } label: {
                     Image(systemName: "arrow.counterclockwise")
                 }
@@ -433,19 +452,19 @@ struct Popup: View {
             Bar(name: "Input", value: usage.new, most: usage.most_new,
                 color: .blue)
                 .opens(.new, numbers)
-                .help("\(usage.new.formatted()) tokens of new text sent to "
-                    + "Claude.\n\(likely(0))\(full)")
+                .help("\(usage.new.formatted()) tokens of new text that was "
+                    + "sent.\n\(likely(0))\(full)")
             Bar(name: "Cached", value: usage.cached, most: usage.most_cached,
                 color: .gray)
                 .opens(.cached, numbers)
                 .help("\(usage.cached.formatted()) tokens of earlier text "
-                    + "that Claude read again. Each call reads the whole "
+                    + "that was read again. Each call reads the whole "
                     + "conversation, so this grows fast.\n\(full)")
             Bar(name: "Output", value: usage.response,
                 most: usage.most_response, lighter: usage.thinking,
                 color: .green)
                 .opens(.response, numbers)
-                .help("\(usage.response.formatted()) tokens in Claude's "
+                .help("\(usage.response.formatted()) tokens in the "
                     + "replies, of which \(usage.thinking.formatted()) are "
                     + "thinking (lighter).\n\(likely(1))\(full)")
             if usage.received_rate != nil {
@@ -458,9 +477,9 @@ struct Popup: View {
                 }
                 .foregroundStyle(.secondary)
                 .opens(.rate, numbers)
-                .help("How much text one of Anthropic's tokens stands for, "
-                    + "in new text sent to Claude (also files and tool "
-                    + "results) and in its replies. The lower, the more "
+                .help("How much text one of the server's tokens stands for, "
+                    + "in new text that was sent (also files and tool "
+                    + "results) and in the replies. The lower, the more "
                     + "tokens the same text costs.\nClick for a chart.")
             }
             chart
@@ -513,6 +532,7 @@ struct Popup: View {
                 rates: numbers.snapshot?.rates[numbers.model] ?? [],
                 changes: numbers.snapshot?.changes.filter {
                     numbers.model == "" || $0.model == numbers.model
+                        || $0.model.map(agent) == numbers.model
                 } ?? [])
         default: EmptyView()
         }
