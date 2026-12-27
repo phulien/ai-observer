@@ -16,7 +16,7 @@ use crate::store::Result;
 use crate::{measure, proxy};
 
 const MODELS: [&str; 3] = ["haiku", "sonnet", "opus"];
-const PROMPT: &str = "Ignore the sample text. Reply with only: OK\n---\n";
+pub const PROMPT: &str = "Ignore the sample text. Reply with only: OK\n---\n";
 
 /// Never edit these texts, because then their history is worth nothing.
 /// The first one is empty. It shows what Claude Code itself adds.

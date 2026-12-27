@@ -83,16 +83,25 @@ fn the_popup_gets_new_numbers_until_it_closes() {
             Some("Week" | "Month") => (500, 50),
             _ => (140, 14),
         };
+        // The hour can change between the two calls.
+        let chart = models[""]["chart"].as_array().unwrap();
+        for (kind, sum) in [("new", 140), ("cached", 14), ("response", 14)] {
+            let columns = chart.iter().map(|c| c[kind].as_i64().unwrap());
+            assert_eq!(columns.sum::<i64>(), sum, "{period}");
+        }
         let expected = json!({
             "calls": 2, "verified": 0, "new": 140, "cached": 14,
             "response": 14, "thinking": 0,
             "most_new": most_new, "most_cached": 14,
             "most_response": most_response,
-            "sent_rate": null, "received_rate": null,
+            "sent_rate": null, "received_rate": null, "chart": chart,
         });
         assert_eq!(models[""], expected, "{period}");
     }
     assert_eq!(now["warnings"], json!([]));
+
+    assert_eq!(now["rates"], json!({}), "the proxy saw no calls");
+    assert_eq!(now["changes"], json!([]));
 
     // The button on the popup sets all numbers to zero.
     assert!(program("reset").status().unwrap().success());
@@ -123,10 +132,27 @@ fn the_popup_gets_new_numbers_until_it_closes() {
         assert!(in_session || all["received_rate"] == 2.0, "{period}");
     }
 
+    let rates = now["rates"].as_object().unwrap();
+    assert_eq!(rates.keys().collect::<Vec<_>>(), ["", "opus"]);
+    assert_eq!(rates["opus"][0]["received"], 2.0);
+    assert!(rates["opus"][0]["sent"].is_null());
+
+    // The same text costs more than yesterday.
+    let today = Utc::now().timestamp_millis();
+    for (ts_ms, tokens) in [(today - 86_400_000, 100), (today, 120)] {
+        db.execute(
+            "INSERT INTO checks VALUES (?, 'opus', 'opus', 'code', 300, ?)",
+            [ts_ms, tokens],
+        )
+        .unwrap();
+    }
+    let now = wait("the change", &|now| now["changes"] != json!([]));
+    assert_eq!(now["changes"], json!([{"ts_ms": today, "model": "opus"}]));
+
     drop(proxy);
-    let now = wait("the warning", &|now| now["warnings"] != json!([]));
-    let warning = now["warnings"][0].as_str().unwrap();
-    assert!(warning.contains("proxy is not running"), "{warning}");
+    wait("the warning", &|now| {
+        now["warnings"].to_string().contains("proxy is not running")
+    });
 
     drop(output); // the popup closes
     assert!(process.wait().unwrap().success());

@@ -216,7 +216,7 @@ fn a_reply_in_one_piece_is_compared_with_the_log() {
     assert_eq!(
         call[3..],
         [
-            "claude", "all", "3", "6", "2.00", "1", "2", "2.00", "0", "missing"
+            "claude", "all", "4", "6", "1.50", "2", "2", "1.00", "0", "missing"
         ]
     );
     for (output, expected) in [(2, "same"), (3, "differs")] {
@@ -281,7 +281,7 @@ fn a_later_call_is_compared_with_what_it_adds() {
         .map(|l| words(l)[4..8].join(" "))
         .collect();
     calls.sort();
-    assert_eq!(calls, ["all 3 6 2.00", "new 3 4 1.33", "new 3 ? ?"]);
+    assert_eq!(calls, ["all 4 6 1.50", "new 4 4 1.00", "new 4 ? ?"]);
 }
 
 #[test]

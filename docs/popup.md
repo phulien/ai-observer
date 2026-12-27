@@ -8,6 +8,7 @@ The popup floats above your other windows and never takes the keyboard.
 
 - Click the popup to see it clearly. It is see-through until then, and again when the mouse leaves.
 - After that click, click the name for another model, or the period for another period.
+- Also after that click, click a bar or the characters per token to open its [chart](#charts). Click it again to close the chart.
 - Also after that click, click the arrow in the top right corner to [set all numbers to zero](#what-counts).
 - Also after that click, hold the mouse over a part to read what it means and the exact number.
 - Drag it to another place.
@@ -29,6 +30,20 @@ The popup floats above your other windows and never takes the keyboard.
 The numbers are tokens. `k` is a thousand and `M` is a million. A full bar is your busiest session or day in 30 days, your busiest week in 90 days, or your busiest month in a year.
 
 For today and all models, the text over the Input and Output bars also shows where the day is likely to end. This needs 14 days in a row with token-recount on. A stop or a reset starts these 14 days again.
+
+## Charts
+
+The chart of a bar shows the same tokens over time, for the model and the period that you chose. The columns add up to the number next to the bar:
+
+| Period      | One column is                                          |
+|-------------|--------------------------------------------------------|
+| Session     | An hour, or a day if the session is longer than 2 days |
+| Today       | An hour                                                |
+| Week, Month | A day                                                  |
+
+The chart of the characters per token always shows days, up to the last 30. An orange line marks a day when the [daily check](daily-check.md) found that the same text costs more or fewer tokens. Without an orange line, a change usually means that the text was different, such as more code.
+
+Hold the mouse over a column or a day to read the exact numbers. If the chart does not fit on the screen, the popup moves up until you close the chart.
 
 ## What counts
 
