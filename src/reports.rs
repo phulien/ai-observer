@@ -488,19 +488,12 @@ pub fn warnings(db: &Connection) -> Result<Vec<String>> {
 }
 
 /// Texts that cost more or fewer tokens than before, in the last 7 days.
-/// Compares only checks that sent the same amount of text. The fixed part
-/// can move by a token or so, because it holds the date.
 fn changes(db: &Connection) -> Result<Vec<String>> {
     Ok(db
         .prepare(
             "SELECT ts_ms, text, tokens, tokens_before,
                  COALESCE(model, 'unknown'), COALESCE(model_before, 'unknown')
-             FROM (SELECT *, LAG(tokens) OVER earlier AS tokens_before,
-                       LAG(model) OVER earlier AS model_before
-                   FROM checks WINDOW earlier AS
-                       (PARTITION BY alias, text, chars ORDER BY ts_ms))
-             WHERE ABS(tokens - tokens_before) * 100 > tokens_before
-                 AND ts_ms > (unixepoch() - 7 * 86400) * 1000
+             FROM changed WHERE ts_ms > (unixepoch() - 7 * 86400) * 1000
              ORDER BY ts_ms",
         )?
         .query_map([], |r| {

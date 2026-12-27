@@ -1,11 +1,10 @@
 //! Our own count of the text in a request and a reply.
-//!
-//! Claude's tokenizer is not public, so `tokens` is an estimate from a fixed
-//! rule. `chars` is exact.
 
 use std::collections::HashMap;
 
 use serde_json::Value;
+
+use crate::tokens;
 
 #[derive(Default)]
 pub struct Count {
@@ -14,42 +13,9 @@ pub struct Count {
 }
 
 impl Count {
-    /// A word is 1 token per 6 letters, and a number is 1 per 3 digits.
-    /// Punctuation, line breaks, indents and other letters count as well.
     pub fn add(&mut self, text: &str) {
-        let mut run = (' ', 0);
-        for c in text.chars() {
-            self.chars += 1;
-            let kind = kind(c);
-            if kind != run.0 {
-                self.tokens += tokens(run);
-                run = (kind, 0);
-            }
-            run.1 += 1;
-        }
-        self.tokens += tokens(run);
-    }
-}
-
-/// One character that stands for every character of the same kind.
-fn kind(c: char) -> char {
-    match c {
-        'a'..='z' | 'A'..='Z' => 'a',
-        '0'..='9' => '0',
-        '\n' | '_' => c,
-        c if c.is_whitespace() => ' ',
-        c if c.is_alphanumeric() => 'é',
-        _ => '.',
-    }
-}
-
-fn tokens((kind, length): (char, i64)) -> i64 {
-    match kind {
-        'a' => (length + 5) / 6,
-        '0' => (length + 2) / 3,
-        ' ' => (length >= 2).into(),
-        '\n' | '_' => 1,
-        _ => (length + 1) / 2,
+        self.chars += text.chars().count() as i64;
+        self.tokens += tokens::count(text);
     }
 }
 
@@ -66,6 +32,9 @@ pub struct Sent {
 pub fn request(body: &[u8]) -> Option<Sent> {
     let body: Value = serde_json::from_slice(body).ok()?;
     let mut count = Count::default();
+    // A later call can repeat the tools and the system text. The server
+    // counted them before, so they add nothing.
+    let previous = body["thread"]["previous_message_id"].as_str();
     // Tools that Claude sees only after it looks them up.
     let mut deferred = HashMap::new();
     for tool in list(&body["tools"]) {
@@ -73,12 +42,10 @@ pub fn request(body: &[u8]) -> Option<Sent> {
         tool.as_object_mut()?.remove("cache_control");
         if tool["defer_loading"] == true {
             deferred.insert(tool["name"].clone(), tool);
-        } else {
+        } else if previous.is_none() {
             count.add(&tool.to_string());
         }
     }
-    let previous = body["thread"]["previous_message_id"].as_str();
-    // A later call repeats a part of it, which adds nothing.
     if previous.is_none() {
         add_content(&mut count, &mut deferred, &body["system"]);
     }
@@ -247,6 +214,7 @@ impl Reply {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::check::PROMPT;
     use serde_json::json;
 
     fn count(text: &str) -> (i64, i64) {
@@ -256,11 +224,20 @@ mod tests {
     }
 
     #[test]
-    fn text_is_counted_by_the_fixed_rule() {
+    fn our_tokens_equal_what_the_server_counted() {
         assert_eq!(count(""), (0, 0));
-        assert_eq!(count("hello wonderful 2026"), (20, 5));
-        assert_eq!(count("a_b\n\n    c()"), (12, 7));
-        assert_eq!(count("xin chào"), (8, 4));
+        // From the daily check on 2026-12-27, with Opus 5.6 and Sonnet 5.6.
+        for (text, chars, tokens) in [
+            (include_str!("texts/english.txt"), 883, 286),
+            (include_str!("texts/code.txt"), 931, 394),
+            (include_str!("texts/vietnamese.txt"), 665, 408),
+        ] {
+            // The server ignores spaces and line breaks at the end.
+            let all = count(format!("{PROMPT}{text}").trim_end());
+            let fixed = count(PROMPT.trim_end());
+            assert_eq!(text.chars().count(), chars);
+            assert_eq!(all.1 - fixed.1, tokens);
+        }
     }
 
     #[test]
@@ -287,6 +264,23 @@ mod tests {
         let chars = request(body.to_string().as_bytes()).unwrap().count.chars;
         assert_eq!(chars, 3 + r#"{"name":"a"}"#.len() as i64 + 5 + 11 + 8);
         assert!(request(b"not json").is_none());
+    }
+
+    #[test]
+    fn tools_that_are_sent_again_add_nothing() {
+        let body = json!({
+            "thread": {"previous_message_id": "m1"},
+            "system": "sent again",
+            "tools": [{"name": "a"}, {"name": "b", "defer_loading": true}],
+            "messages": [{"role": "user", "content": [
+                {"type": "tool_result", "content": [
+                    {"type": "tool_reference", "tool_name": "b"},
+                ]},
+            ]}],
+        });
+        let sent = request(body.to_string().as_bytes()).unwrap();
+        let found = r#"{"name":"b","defer_loading":true}"#;
+        assert_eq!(sent.count.chars, found.len() as i64);
     }
 
     #[test]

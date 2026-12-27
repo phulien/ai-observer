@@ -31,7 +31,7 @@ Only calls from `make start` to `make stop` count. What Claude Code does while a
 
 ## Use
 
-Click the popup to see it clearly. Then click the name for another model, or the period for the session, week or month. The arrow in the top right corner sets all numbers to zero. Hold the mouse over a part to read what it means.
+Click the popup to see it clearly. Then click the name for another model, or the period for the session, week or month. Click a bar to open its chart over time. The arrow in the top right corner sets all numbers to zero. Hold the mouse over a part to read what it means.
 
 For more detail, run a [report](docs/reports.md), such as `make week`, `make sessions` or `make compare`.
 
@@ -60,3 +60,7 @@ Claude Code ───────> proxy ───────> Anthropic's serv
 | [Database](docs/data.md)           | Holds numbers, session IDs and folder names, but never your login, your prompts or the replies |
 
 To change the code, read [Development](docs/development.md).
+
+## Credits
+
+The independent count uses the word pieces and rules of [ctok](https://github.com/sanderland/ctok) by Sander Land, under the [MIT License](src/ctok/LICENSE).

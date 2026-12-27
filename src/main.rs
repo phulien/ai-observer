@@ -4,6 +4,7 @@ mod proxy;
 mod reports;
 mod settings;
 mod store;
+mod tokens;
 mod watch;
 
 use std::collections::HashMap;

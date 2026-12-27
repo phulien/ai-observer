@@ -30,6 +30,7 @@ The table `runs` holds the times when ai-observer was on, and only calls from th
 | `src/main.rs`                               | Reads the command line                                                                  |
 | `src/proxy.rs`                              | Passes the traffic on                                                                   |
 | `src/measure.rs`                            | Counts the text, and reads the usage that the server reports                            |
+| `src/tokens.rs`, `src/ctok/`                | Count tokens without the server                                                         |
 | `src/store.rs`                              | Holds the database, and reads Claude's logs                                             |
 | `src/reports.rs`                            | Makes the reports, the prediction and the warnings                                      |
 | `src/watch.rs`                              | Adds up the numbers for the popup                                                       |
