@@ -118,6 +118,7 @@ fn program(folder: &std::path::Path, command: &str) -> Command {
     program.arg(command);
     program.arg("--db").arg(folder.join("observer.db"));
     program.arg("--logs").arg(folder.join("logs"));
+    program.arg("--codex-home").arg(folder.join("codex"));
     program
 }
 
@@ -445,4 +446,179 @@ fn traffic_goes_only_to_anthropic() {
             .unwrap();
         assert!(!output.status.success(), "{server} was accepted");
     }
+}
+
+/// Reads the head of a request or an answer.
+fn head(stream: &mut TcpStream) -> String {
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        let mut byte = [0];
+        stream.read_exact(&mut byte).unwrap();
+        head.push(byte[0]);
+    }
+    String::from_utf8(head).unwrap().to_lowercase()
+}
+
+/// A WebSocket message. An agent must mask it, here with zeros.
+fn message(text: &Value, masked: bool) -> Vec<u8> {
+    let text = text.to_string();
+    let mask = u8::from(masked) << 7;
+    let length = u16::try_from(text.len()).unwrap().to_be_bytes();
+    let mut message = vec![0x81, 126 | mask, length[0], length[1]];
+    if masked {
+        message.extend([0; 4]);
+    }
+    message.extend(text.as_bytes());
+    message
+}
+
+/// Codex sends all its calls through one WebSocket.
+#[test]
+fn calls_of_codex_are_saved() {
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut proxy = Proxy::start("codex", &server);
+    let mut agent = TcpStream::connect(&proxy.address).unwrap();
+    write!(
+        agent,
+        "GET /openai/responses HTTP/1.1\r\nHost: x\r\n\
+         Authorization: Bearer private-login\r\n\
+         Connection: Upgrade\r\nUpgrade: websocket\r\n\
+         Sec-WebSocket-Extensions: permessage-deflate\r\n\r\n"
+    )
+    .unwrap();
+    let (mut server, _) = server.accept().unwrap();
+    let request = head(&mut server);
+    assert!(request.starts_with("get /openai/responses "), "{request}");
+    assert!(request.contains("bearer private-login"), "{request}");
+    // Otherwise the proxy could not read the messages.
+    assert!(!request.contains("deflate"), "{request}");
+    write!(
+        server,
+        "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\n\
+         Upgrade: websocket\r\n\r\n"
+    )
+    .unwrap();
+    assert!(head(&mut agent).contains("101"));
+
+    let mut pass = |text: Value, from_agent: bool| {
+        let message = message(&text, from_agent);
+        let (from, to) = if from_agent {
+            (&mut agent, &mut server)
+        } else {
+            (&mut server, &mut agent)
+        };
+        from.write_all(&message).unwrap();
+        let mut received = vec![0; message.len()];
+        to.read_exact(&mut received).unwrap();
+        assert_eq!(received, message);
+    };
+    let input = json!([{"type": "message", "content": [
+        {"type": "input_text", "text": PROMPT}]}]);
+    // The first one only sends text ahead, and the second continues it.
+    for (id, previous, generate, tokens) in [
+        ("resp_0", None, Some(false), 0),
+        ("resp_1", Some("resp_0"), None, 30),
+        ("resp_2", Some("resp_1"), None, 37), // 37 - 30 - 5 = 2 are new
+        ("resp_3", None, None, -1),
+        ("resp_4", None, None, -1),
+    ] {
+        pass(
+            json!({"type": "response.create", "input": input,
+                "previous_response_id": previous, "generate": generate}),
+            true,
+        );
+        if id == "resp_3" {
+            // A refused request costs nothing.
+            pass(json!({"type": "error", "status": 400}), false);
+            continue;
+        }
+        let response = json!({"id": id, "model": "gpt"});
+        pass(
+            json!({"type": "response.created", "response": response}),
+            false,
+        );
+        pass(
+            json!({"type": "response.output_text.delta",
+                "delta": "private reply"}),
+            false,
+        );
+        if tokens < 0 {
+            continue; // cut off
+        }
+        pass(
+            json!({"type": "response.completed", "response": {"usage": {
+                "input_tokens": tokens,
+                "input_tokens_details": {"cached_tokens": 20},
+                "output_tokens": 5,
+                "output_tokens_details": {"reasoning_tokens": 3},
+            }}}),
+            false,
+        );
+    }
+    let calls = proxy.stop("calls");
+    let mut calls: Vec<_> = calls
+        .lines()
+        .skip(1)
+        .map(|l| words(l)[3..].join(" "))
+        .collect();
+    calls.sort(); // some can have the same time
+    assert_eq!(
+        calls,
+        [
+            "gpt 0 0 0 0 proxy, cut off",
+            "gpt 10 20 5 3 proxy",
+            "gpt 17 20 5 3 proxy",
+        ]
+    );
+    let compared = program(&proxy.folder, "compare").output().unwrap();
+    let compared = String::from_utf8(compared.stdout).unwrap();
+    let mut sent: Vec<_> = compared
+        .lines()
+        .skip(1)
+        .map(|l| words(l)[4..7].join(" "))
+        .collect();
+    sent.sort();
+    assert_eq!(sent, ["all 2 0", "all 4 30", "new 2 2"]);
+    for file in ["observer.db", "observer.db-wal", "errors"] {
+        let bytes = fs::read(proxy.folder.join(file)).unwrap_or_default();
+        assert!(!bytes.windows(7).any(|w| w == b"private"), "{file}");
+    }
+}
+
+/// Codex does this if it can't open a WebSocket.
+#[test]
+fn a_call_of_codex_without_a_websocket_is_saved() {
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut proxy = Proxy::start("codex-post", &server);
+    let (send, pieces) = channel();
+    for text in [
+        r#"data: {"type":"response.created",
+"response":{"id":"resp_1","model":"gpt"}}"#,
+        r#"data: {"type":"response.completed","response":{"usage":
+{"input_tokens":8,"output_tokens":2}}}"#,
+    ] {
+        send.send(text.replace('\n', "") + "\n\n").unwrap();
+    }
+    send.send(END_OF_REPLY.into()).unwrap();
+    drop(send);
+    let server = thread::spawn(|| answer(server, "text/event-stream", pieces));
+    let mut agent = TcpStream::connect(&proxy.address).unwrap();
+    let body = json!({"input": []}).to_string();
+    write!(
+        agent,
+        "POST /openai/responses HTTP/1.1\r\nHost: x\r\n\
+         Connection: close\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+    .unwrap();
+    agent.read_to_string(&mut String::new()).unwrap();
+    assert!(
+        server
+            .join()
+            .unwrap()
+            .starts_with("POST /openai/responses ")
+    );
+    let calls = proxy.stop("calls");
+    let call = words(calls.lines().nth(1).unwrap());
+    assert_eq!(call[3..], ["gpt", "8", "0", "2", "0", "proxy"]);
 }

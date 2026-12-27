@@ -1,4 +1,4 @@
-//! The database: numbers about each Claude call, from its log and the proxy.
+//! The database: numbers about each call, from the agents' logs and the proxy.
 
 use std::collections::HashMap;
 use std::error::Error;
@@ -14,7 +14,7 @@ use rusqlite::{
 };
 use serde::Deserialize;
 
-use crate::measure::{Count, Reply, Sent};
+use crate::measure::{Count, Reply, Sent, Usage};
 
 pub type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -119,7 +119,8 @@ FROM observed AS o;
 -- The plus signs make SQLite start at the time that a query asks for, not at
 -- the first call that counts.
 CREATE TEMP VIEW totals AS
-SELECT l.ts_ms, l.model, session, project, complete,
+SELECT l.ts_ms, l.agent, COALESCE(l.model, o.model) AS model,
+    session, project, complete,
     o.message_id IS NOT NULL AS verified,
     COALESCE(input + cache_write, log_input + log_cache_write) AS new,
     COALESCE(cache_read, log_cache_read) AS cached,
@@ -129,7 +130,8 @@ SELECT l.ts_ms, l.model, session, project, complete,
 FROM calls AS l LEFT JOIN matched AS o USING (message_id)
 WHERE +l.ts_ms >= (SELECT since_ms FROM since)
 UNION ALL
-SELECT ts_ms, model, NULL, NULL, complete, 1,
+SELECT ts_ms, IIF(message_id LIKE 'resp%', 'codex', 'claude'), model,
+    NULL, NULL, complete, 1,
     input + cache_write, cache_read, output, thinking,
     sent_chars, added_tokens, received_chars
 FROM matched WHERE message_id NOT IN (SELECT message_id FROM calls)
@@ -147,12 +149,12 @@ pub const TEXT: &str = "
     SUM(response - thinking) FILTER (WHERE complete) AS received_tokens
 ";
 
-// Leaves out what Claude logged while ai-observer was off.
+// Leaves out what an agent logged while ai-observer was off.
 // Claude logs one call on several lines.
 // Keep the fullest numbers and never add them together.
 const ADD_CALL: &str = "
 INSERT INTO calls
-SELECT ?1, ?2, 'claude', ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12
+SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13
 WHERE EXISTS (SELECT 1 FROM runs
               WHERE start_ms <= ?2 AND (stop_ms IS NULL OR stop_ms > ?2))
 ON CONFLICT(message_id) DO UPDATE SET
@@ -173,8 +175,9 @@ struct Kind {
     kind: Option<String>,
 }
 
+/// A line in Claude's log that holds a call.
 #[derive(Deserialize)]
-struct Line {
+struct ClaudeLine {
     timestamp: String,
     message: Message,
     entrypoint: Option<String>,
@@ -189,11 +192,11 @@ struct Line {
 struct Message {
     id: String,
     model: Option<String>,
-    usage: Usage,
+    usage: ClaudeUsage,
 }
 
 #[derive(Deserialize)]
-struct Usage {
+struct ClaudeUsage {
     input_tokens: i64,
     output_tokens: i64,
     cache_creation_input_tokens: Option<i64>,
@@ -204,6 +207,53 @@ struct Usage {
 #[derive(Deserialize)]
 struct OutputDetails {
     thinking_tokens: Option<i64>,
+}
+
+/// A line in Codex's log.
+#[derive(Deserialize)]
+struct CodexLine<T> {
+    timestamp: String,
+    payload: T,
+}
+
+/// Codex logs this once for each call.
+#[derive(Deserialize)]
+struct CodexCall {
+    response_id: String,
+    session_id: Option<String>,
+    /// Differs from the session in a subagent.
+    thread_id: Option<String>,
+    model: Option<String>,
+    usage: CodexUsage,
+}
+
+#[derive(Deserialize)]
+struct CodexUsage {
+    input_tokens: i64,
+    cached_input_tokens: i64,
+    cache_write_input_tokens: Option<i64>,
+    output_tokens: i64,
+    reasoning_output_tokens: i64,
+}
+
+/// The first line of Codex's log.
+#[derive(Default, Deserialize)]
+struct CodexSession {
+    cwd: Option<String>,
+    originator: Option<String>,
+}
+
+/// A call as an agent logged it.
+struct Logged {
+    id: String,
+    ts_ms: i64,
+    agent: &'static str,
+    model: Option<String>,
+    app: Option<String>,
+    session: Option<String>,
+    project: Option<String>,
+    subagent: bool,
+    usage: Usage,
 }
 
 /// Opens the database, creating it so that only this user can read it.
@@ -291,11 +341,13 @@ pub fn add_observed(
     Ok(())
 }
 
-/// Finds Claude's logs, also in the folders inside.
-pub fn find_logs(folder: &Path) -> Result<Vec<PathBuf>> {
+/// Finds the logs of the agents, also in the folders inside.
+pub fn find_logs(folders: &[PathBuf]) -> Result<Vec<PathBuf>> {
     let mut logs = Vec::new();
-    add_logs(folder, &mut logs)
-        .map_err(|e| format!("can't read {}: {e}", folder.display()))?;
+    for folder in folders {
+        add_logs(folder, &mut logs)
+            .map_err(|e| format!("can't read {}: {e}", folder.display()))?;
+    }
     Ok(logs)
 }
 
@@ -312,7 +364,7 @@ fn add_logs(folder: &Path, logs: &mut Vec<PathBuf>) -> io::Result<()> {
     Ok(())
 }
 
-/// Claude can delete a log or a folder at any time.
+/// An agent can delete a log or a folder at any time.
 fn unless_deleted<T>(result: io::Result<T>) -> io::Result<Option<T>> {
     match result {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -320,7 +372,7 @@ fn unless_deleted<T>(result: io::Result<T>) -> io::Result<Option<T>> {
     }
 }
 
-/// Reads whatever Claude has logged since the last time. Returns how many
+/// Reads whatever the agents have logged since the last time. Returns how many
 /// times that added a call or changed its numbers.
 /// Skips logs that still have the size in `sizes`, and updates it.
 pub fn sync(
@@ -366,10 +418,10 @@ pub fn unreadable(db: &Connection) -> Result<i64> {
 
 /// Returns how many times it added a call or changed its numbers.
 fn read_log(tx: &Transaction, path: &Path, mut file: File) -> Result<usize> {
-    let path = path.to_string_lossy();
+    let name = path.to_string_lossy();
     let done: i64 = tx
         .prepare_cached("SELECT offset FROM files WHERE path = ?")?
-        .query_row([&path], |r| r.get(0))
+        .query_row([&name], |r| r.get(0))
         .optional()?
         .unwrap_or(0);
     let size = i64::try_from(file.metadata()?.len())?;
@@ -384,6 +436,7 @@ fn read_log(tx: &Transaction, path: &Path, mut file: File) -> Result<usize> {
     let mut reader = BufReader::with_capacity(1 << 20, file);
     let mut line = Vec::new();
     let (mut changes, mut unreadable) = (0, 0);
+    let mut about = None;
     loop {
         line.clear();
         let length = reader.read_until(b'\n', &mut line)?;
@@ -391,7 +444,14 @@ fn read_log(tx: &Transaction, path: &Path, mut file: File) -> Result<usize> {
             break; // the end, or a line still being written
         }
         match parse(&line) {
-            Ok(Some((ts_ms, line))) => changes += add_call(tx, ts_ms, &line)?,
+            Ok(Some(mut call)) => {
+                if call.agent == "codex" {
+                    let about = about.get_or_insert_with(|| session(path));
+                    call.app.clone_from(&about.originator);
+                    call.project.clone_from(&about.cwd);
+                }
+                changes += add_call(tx, &call)?;
+            }
             Ok(None) => {}
             Err(_) => unreadable += 1,
         }
@@ -402,49 +462,106 @@ fn read_log(tx: &Transaction, path: &Path, mut file: File) -> Result<usize> {
         }
     }
     tx.prepare_cached("INSERT OR REPLACE INTO files VALUES (?, ?, ?)")?
-        .execute(params![path, offset, unreadable])?;
+        .execute(params![name, offset, unreadable])?;
     Ok(changes)
 }
 
-/// Reads a call and its time. `None` means the line is something else.
-fn parse(line: &[u8]) -> Result<Option<(i64, Line)>> {
+/// Reads the first line of Codex's log, which describes the whole session.
+/// The numbers count even if it can't be read.
+fn session(path: &Path) -> CodexSession {
+    let read = || -> Result<CodexSession> {
+        let mut line = String::new();
+        BufReader::new(File::open(path)?).read_line(&mut line)?;
+        let line: CodexLine<CodexSession> = serde_json::from_str(&line)?;
+        Ok(line.payload)
+    };
+    read().unwrap_or_default()
+}
+
+/// Reads a call. `None` means the line is something else.
+fn parse(line: &[u8]) -> Result<Option<Logged>> {
     let text = std::str::from_utf8(line)?;
-    if !text.contains("\"assistant\"") {
-        return Ok(None);
-    }
-    if serde_json::from_str::<Kind>(text)?.kind.as_deref() != Some("assistant")
+    if !text.contains("\"assistant\"")
+        && !text.contains("\"token_usage_record\"")
     {
         return Ok(None);
     }
-    let line: Line = serde_json::from_str(text)?;
+    match serde_json::from_str::<Kind>(text)?.kind.as_deref() {
+        Some("assistant") => parse_claude(text),
+        Some("token_usage_record") => parse_codex(text).map(Some),
+        _ => Ok(None),
+    }
+}
+
+fn parse_claude(text: &str) -> Result<Option<Logged>> {
+    let line: ClaudeLine = serde_json::from_str(text)?;
     if line.message.model.as_deref() == Some("<synthetic>") {
         return Ok(None); // written by the app itself, nothing was sent
     }
-    let ts_ms =
-        DateTime::parse_from_rfc3339(&line.timestamp)?.timestamp_millis();
-    Ok(Some((ts_ms, line)))
+    let usage = line.message.usage;
+    let thinking = usage.output_tokens_details.and_then(|d| d.thinking_tokens);
+    Ok(Some(Logged {
+        id: line.message.id,
+        ts_ms: milliseconds(&line.timestamp)?,
+        agent: "claude",
+        model: line.message.model,
+        app: line.entrypoint,
+        session: line.session,
+        project: line.cwd,
+        subagent: line.subagent.unwrap_or(false),
+        usage: Usage {
+            input: usage.input_tokens,
+            cache_write: usage.cache_creation_input_tokens.unwrap_or(0),
+            cache_read: usage.cache_read_input_tokens.unwrap_or(0),
+            output: usage.output_tokens,
+            thinking: thinking.unwrap_or(0),
+        },
+    }))
+}
+
+fn parse_codex(text: &str) -> Result<Logged> {
+    let line: CodexLine<CodexCall> = serde_json::from_str(text)?;
+    let call = line.payload;
+    Ok(Logged {
+        id: call.response_id,
+        ts_ms: milliseconds(&line.timestamp)?,
+        agent: "codex",
+        model: call.model,
+        app: None,
+        project: None,
+        subagent: call.thread_id != call.session_id,
+        session: call.session_id,
+        usage: Usage {
+            input: call.usage.input_tokens,
+            cache_write: call.usage.cache_write_input_tokens.unwrap_or(0),
+            cache_read: call.usage.cached_input_tokens,
+            output: call.usage.output_tokens,
+            thinking: call.usage.reasoning_output_tokens,
+        }
+        .without_cache_in_input(),
+    })
+}
+
+fn milliseconds(time: &str) -> Result<i64> {
+    Ok(DateTime::parse_from_rfc3339(time)?.timestamp_millis())
 }
 
 /// Returns 0 if the call was already there with the same numbers, or if it
 /// does not count.
-fn add_call(tx: &Transaction, ts_ms: i64, line: &Line) -> Result<usize> {
-    let usage = &line.message.usage;
-    let thinking = usage
-        .output_tokens_details
-        .as_ref()
-        .and_then(|d| d.thinking_tokens);
+fn add_call(tx: &Transaction, call: &Logged) -> Result<usize> {
     Ok(tx.prepare_cached(ADD_CALL)?.execute(params![
-        line.message.id,
-        ts_ms,
-        line.message.model,
-        line.entrypoint,
-        line.session,
-        line.cwd,
-        line.subagent.unwrap_or(false),
-        usage.input_tokens,
-        usage.cache_creation_input_tokens.unwrap_or(0),
-        usage.cache_read_input_tokens.unwrap_or(0),
-        usage.output_tokens,
-        thinking.unwrap_or(0),
+        call.id,
+        call.ts_ms,
+        call.agent,
+        call.model,
+        call.app,
+        call.session,
+        call.project,
+        call.subagent,
+        call.usage.input,
+        call.usage.cache_write,
+        call.usage.cache_read,
+        call.usage.output,
+        call.usage.thinking,
     ])?)
 }

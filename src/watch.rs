@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::io::{self, Write};
 use std::net::TcpStream;
-use std::path::Path;
+use std::path::PathBuf;
 use std::thread;
 use std::time::Duration;
 
@@ -42,12 +42,13 @@ const PERIODS: [(&str, &str, &str, i64, &str); 4] = [
     ),
 ];
 
-/// The sums of all hours. Each one is there for its own model, and with an
-/// empty name for all models together.
+/// The sums of all hours. Each one is there for its own model, for its agent,
+/// and with an empty name for all models together.
 const HOURS: &str = "
-    (SELECT IIF(own, model, '') AS name, *
+    (SELECT CASE part WHEN 0 THEN '' WHEN 1 THEN agent ELSE model END AS name,
+         *
      FROM (SELECT * FROM finished UNION ALL SELECT * FROM recent),
-         (SELECT 1 AS own UNION ALL SELECT 0))";
+         (SELECT 0 AS part UNION ALL SELECT 1 UNION ALL SELECT 2))";
 
 #[derive(Serialize)]
 struct Snapshot {
@@ -57,7 +58,7 @@ struct Snapshot {
     last: Option<Last>,
     /// Where today is likely to end, for all models together.
     likely: Option<Likely>,
-    /// Characters per token for each model, by day.
+    /// Characters per token for each of these names, by day.
     rates: BTreeMap<String, Vec<Rate>>,
     /// When the same text started to cost more or fewer tokens.
     changes: Vec<Change>,
@@ -67,8 +68,9 @@ struct Snapshot {
 #[derive(Serialize)]
 struct Period {
     name: &'static str,
-    /// The models used in this period. The empty name, which is always there,
-    /// holds all of them together.
+    /// The models used in this period, and also `claude` and `codex` for all
+    /// models of one agent. The empty name, which is always there, holds all
+    /// of them together.
     models: BTreeMap<String, Usage>,
 }
 
@@ -124,7 +126,7 @@ struct Last {
 
 /// Runs until nobody reads the output any more.
 /// Warns if nothing answers on the proxy's `port`.
-pub fn run(db: &mut Connection, logs: &Path, port: u16) -> Result<()> {
+pub fn run(db: &mut Connection, logs: &[PathBuf], port: u16) -> Result<()> {
     let mut files = Vec::new();
     let mut sizes = HashMap::new();
     let mut line = String::new();
@@ -149,8 +151,8 @@ pub fn run(db: &mut Connection, logs: &Path, port: u16) -> Result<()> {
             let mut snapshot = snapshot(db, &mut finished)?;
             if stopped {
                 snapshot.warnings.push(
-                    "the proxy is not running, so Claude Code can't reach \
-                     its server."
+                    "the proxy is not running, so Claude Code and Codex \
+                     can't reach their servers."
                         .into(),
                 );
             }
@@ -223,17 +225,17 @@ fn snapshot(
     })
 }
 
-/// Adds up the calls between two moments, by hour, session and model.
+/// Adds up the calls between two moments, by hour, session, agent and model.
 fn hourly(from: i64, to: i64) -> String {
     format!(
         "SELECT date(ts_ms / 1000, 'unixepoch', 'localtime') AS day,
              strftime('%H', ts_ms / 1000, 'unixepoch', 'localtime') AS hour,
-             MIN(ts_ms) AS ts_ms, session,
+             MIN(ts_ms) AS ts_ms, session, agent,
              COALESCE(model, 'unknown') AS model, COUNT(*) AS calls,
              SUM(verified) AS verified, SUM(new) AS new, SUM(cached) AS cached,
              SUM(response) AS response, SUM(thinking) AS thinking, {TEXT}
          FROM totals WHERE totals.ts_ms >= {from} AND totals.ts_ms < {to}
-         GROUP BY day, hour, session, model"
+         GROUP BY day, hour, session, agent, model"
     )
 }
 

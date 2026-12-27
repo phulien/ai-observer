@@ -6,6 +6,7 @@ mod settings;
 mod store;
 mod tokens;
 mod watch;
+mod websocket;
 
 use std::collections::HashMap;
 use std::io::{self, Write};
@@ -16,13 +17,14 @@ use chrono::Local;
 use clap::{Parser, ValueEnum};
 use hyper::Uri;
 
+use check::Agent;
 use reports::Period;
 
 /// Where the database is, inside the home folder.
 const DEFAULT_DB: &str = "Library/Application Support/ai-observer/observer.db";
 
-/// Counts the tokens Claude uses, from the logs it keeps on this computer
-/// and from the traffic that goes through the proxy.
+/// Counts the tokens that Claude Code and Codex use, from the logs they keep
+/// on this computer and from the traffic that goes through the proxy.
 #[derive(Parser)]
 #[command(version)]
 struct Args {
@@ -42,6 +44,12 @@ struct Args {
     /// Claude Code, for the daily check [default: the installed one]
     #[arg(long)]
     claude: Option<PathBuf>,
+    /// Folder with Codex's logs, settings and login [default: ~/.codex]
+    #[arg(long)]
+    codex_home: Option<PathBuf>,
+    /// Codex, for the daily check [default: the installed one]
+    #[arg(long)]
+    codex: Option<PathBuf>,
     /// Port for the proxy
     #[arg(long, default_value_t = 8787)]
     port: u16,
@@ -71,7 +79,7 @@ enum Command {
     Compare,
     /// Where today is likely to end
     Predict,
-    /// Send the same texts to Claude, at most once a day
+    /// Send the same texts to each agent, at most once a day
     Check,
     /// How many characters a token stands for in your calls, and how many
     /// tokens the fixed texts cost, by day
@@ -80,10 +88,10 @@ enum Command {
     Watch,
     /// Run the proxy
     Serve,
-    /// Send Claude Code through the proxy, also in the desktop app, and count
-    /// its calls from now on
+    /// Send Claude Code and Codex through the proxy, also in the desktop apps,
+    /// and count their calls from now on
     Connect,
-    /// Send Claude Code straight to its server again, and stop counting
+    /// Send them straight to their servers again, and stop counting
     Disconnect,
     /// Set all numbers to zero, and count only from now on
     Reset,
@@ -91,18 +99,28 @@ enum Command {
 
 fn run(args: Args) -> store::Result<()> {
     let home = std::env::home_dir().ok_or("can't find your home folder")?;
-    let logs = args.logs.unwrap_or_else(|| home.join(".claude/projects"));
+    let mut logs =
+        vec![args.logs.unwrap_or_else(|| home.join(".claude/projects"))];
+    let codex_home = args.codex_home.unwrap_or_else(|| home.join(".codex"));
+    let codex_settings = codex_home.join("config.toml");
+    // Missing without Codex, or before its first use.
+    logs.extend(Some(codex_home.join("sessions")).filter(|f| f.is_dir()));
     let path = args.db.unwrap_or_else(|| home.join(DEFAULT_DB));
     let certificate = path.with_file_name("certificate.pem");
     let settings = args
         .settings
         .unwrap_or_else(|| home.join(".claude/settings.json"));
     if let Command::Connect = args.command {
-        settings::connect(&settings, args.port, &certificate)?;
+        settings::connect(&settings, &codex_settings, args.port, &certificate)?;
         return store::start(&store::open(&path)?);
     }
     if let Command::Disconnect = args.command {
-        settings::disconnect(&settings, args.port, &certificate)?;
+        settings::disconnect(
+            &settings,
+            &codex_settings,
+            args.port,
+            &certificate,
+        )?;
         return store::stop(&store::open(&path)?);
     }
 
@@ -139,7 +157,21 @@ fn run(args: Args) -> store::Result<()> {
             let claude = claude.ok_or("can't find Claude Code")?;
             let path = path.canonicalize()?;
             let folder = path.parent().unwrap_or(&home);
-            check::run(&mut db, &claude, folder, &args.server)?;
+            let mut agents = vec![Agent::Claude(claude)];
+            let codex = args.codex.or_else(|| check::find_codex(&home));
+            if let Some(program) = codex.filter(|_| codex_home.is_dir()) {
+                agents.push(Agent::Codex {
+                    program,
+                    home: codex_home,
+                    model: settings::codex_model(&codex_settings),
+                });
+            }
+            // If one fails, the other still counts.
+            let results: Vec<_> = agents
+                .iter()
+                .map(|a| check::run(&mut db, a, folder, &args.server))
+                .collect();
+            results.into_iter().collect::<store::Result<()>>()?;
             reports::rates(&db, args.lines)
         }
         Command::Predict => reports::predict(&db),

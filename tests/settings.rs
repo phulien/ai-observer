@@ -1,4 +1,4 @@
-//! Changes a made-up settings file of Claude Code.
+//! Changes made-up settings files of Claude Code and Codex.
 
 use std::fs;
 use std::net::TcpListener;
@@ -28,6 +28,8 @@ impl Setup {
         Command::new(env!("CARGO_BIN_EXE_ai-observer"))
             .args([command, "--port", &self.port, "--settings"])
             .arg(self.folder.join("settings.json"))
+            .arg("--codex-home")
+            .arg(self.folder.join("codex"))
             .arg("--db")
             .arg(self.folder.join("observer.db"))
             .output()
@@ -105,4 +107,51 @@ fn settings_stay_the_same_if_connecting_is_not_safe() {
     drop(proxy);
     let setup = Setup::new("stopped", "{}", port);
     refused(&setup, "{}", "the proxy is not running");
+}
+
+#[test]
+fn codex_is_connected_if_it_is_there() {
+    let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = proxy.local_addr().unwrap().port();
+    let setup = Setup::new("codex-settings", "{}", port);
+    let folder = setup.folder.join("codex");
+    let file = folder.join("config.toml");
+    assert!(setup.run("connect").status.success());
+    assert!(!folder.exists());
+    assert!(setup.run("disconnect").status.success());
+
+    fs::create_dir(&folder).unwrap();
+    let ours =
+        format!("openai_base_url = \"http://127.0.0.1:{port}/openai\"\n");
+    let before = "# mine\nmodel = \"gpt\" # best\n\n[features]\na = true\n";
+    let with = before.replace("best\n", &format!("best\n{ours}"));
+    for (before, with) in [("", &*ours), (before, &with)] {
+        fs::write(&file, before).unwrap();
+        for _ in 0..2 {
+            assert!(setup.run("connect").status.success());
+            assert_eq!(fs::read_to_string(&file).unwrap(), with);
+        }
+        assert!(setup.run("disconnect").status.success());
+        assert_eq!(fs::read_to_string(&file).unwrap(), before);
+    }
+
+    // Another server stays, and then Claude Code is not connected either.
+    let settings = setup.settings();
+    for (text, reason) in [
+        (
+            "openai_base_url = \"http://company\"\n",
+            "already has another openai_base_url",
+        ),
+        ("not toml", "can't read"),
+    ] {
+        fs::write(&file, text).unwrap();
+        let output = setup.run("connect");
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            !output.status.success() && error.contains(reason),
+            "{error}"
+        );
+        assert_eq!(fs::read_to_string(&file).unwrap(), text);
+        assert_eq!(setup.settings(), settings);
+    }
 }

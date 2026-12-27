@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 use chrono::{TimeDelta, Utc};
-use rusqlite::Connection;
+use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 
 /// Logs a call with these tokens, made some `days` ago.
@@ -38,6 +38,7 @@ fn the_popup_gets_new_numbers_until_it_closes() {
         program.arg(command);
         program.arg("--db").arg(folder.join("observer.db"));
         program.arg("--logs").arg(folder.join("logs"));
+        program.arg("--codex-home").arg(folder.join("codex"));
         program
     };
     // As if it was always on.
@@ -115,12 +116,15 @@ fn the_popup_gets_new_numbers_until_it_closes() {
     }
 
     // After that, new calls count, such as this one from the proxy.
-    db.execute(
-        "INSERT INTO observed VALUES
-             ('m3', ?, 'opus', 1, 5, 0, 7, 3, 0, 20, 4, 6, 2)",
-        [Utc::now().timestamp_millis()],
-    )
-    .unwrap();
+    let observe = |id: &str, model: &str| {
+        db.execute(
+            "INSERT INTO observed VALUES
+                 (?, ?, ?, 1, 5, 0, 7, 3, 0, 20, 4, 6, 2)",
+            params![id, Utc::now().timestamp_millis(), model],
+        )
+        .unwrap();
+    };
+    observe("m3", "opus");
     let now = wait("the call after it", &|now| !now["last"].is_null());
     for period in now["periods"].as_array().unwrap() {
         let all = &period["models"][""];
@@ -133,9 +137,19 @@ fn the_popup_gets_new_numbers_until_it_closes() {
     }
 
     let rates = now["rates"].as_object().unwrap();
-    assert_eq!(rates.keys().collect::<Vec<_>>(), ["", "opus"]);
+    assert_eq!(rates.keys().collect::<Vec<_>>(), ["", "claude", "opus"]);
     assert_eq!(rates["opus"][0]["received"], 2.0);
     assert!(rates["opus"][0]["sent"].is_null());
+
+    // Each agent also has a sum of its own.
+    observe("resp_1", "gpt");
+    let now = wait("the call of Codex", &|now| {
+        now["periods"][1]["models"][""]["calls"] == 2
+    });
+    let models = now["periods"][1]["models"].as_object().unwrap();
+    let names: Vec<_> = models.keys().collect();
+    assert_eq!(names, ["", "claude", "codex", "gpt", "opus"]);
+    assert_eq!(models["codex"]["calls"], 1);
 
     // The same text costs more than yesterday.
     let today = Utc::now().timestamp_millis();

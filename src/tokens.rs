@@ -1,4 +1,7 @@
-//! Counts tokens as Claude does since Opus 4.7, without asking the server.
+//! Counts tokens as Claude does since Opus 4.7, and as OpenAI's models do,
+//! without asking the server.
+//!
+//! OpenAI's tokenizer is public. The `bpe-openai` crate holds it.
 //!
 //! Claude's tokenizer is not public. The pieces of text that cost one token,
 //! and the rules to split a text, come from `ctok` by Sander Land:
@@ -63,7 +66,13 @@ static PIECES: LazyLock<Pieces> = LazyLock::new(|| {
     }
 });
 
-/// The smallest number of pieces that make up the text.
+/// Counts as OpenAI's models do since GPT-4o. In real calls, GPT-6 counted the
+/// same, plus 6 tokens around each message.
+pub fn count_openai(text: &str) -> i64 {
+    bpe_openai::o200k_base().count(text) as i64
+}
+
+/// The smallest number of pieces that make up the text, as Claude counts.
 pub fn count(text: &str) -> i64 {
     let text = mark(text);
     // The cost of the text before each position.
@@ -250,6 +259,20 @@ fn ends_contraction(word: &[char]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The numbers are from OpenAI's `tiktoken` 0.14.0.
+    #[test]
+    fn openai_tokens_equal_its_own_library() {
+        for (text, tokens) in [
+            ("", 0),
+            (include_str!("texts/english.txt"), 199),
+            (include_str!("texts/code.txt"), 267),
+            (include_str!("texts/vietnamese.txt"), 223),
+            ("日本語、です。 🎉 <|endoftext|>", 14),
+        ] {
+            assert_eq!(count_openai(text), tokens, "{text}");
+        }
+    }
 
     /// The numbers are from `ctok` 1.4.0.
     #[test]

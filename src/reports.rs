@@ -430,7 +430,7 @@ pub fn predict(db: &Connection) -> Result<String> {
     Ok(format!(
         "{title}\n\n{}\n\
          Based on the rest of the day in the last {HISTORY} days. The last \
-         column looks at\nthe last 30 days, if Claude was already in use at \
+         column looks at\nthe last 30 days, if you had already used tokens by \
          this time.\n",
         table(&head.map(String::from), &rows)
     ))

@@ -2,11 +2,12 @@
 name = "ai-observer"
 version = "0.1.0"
 edition = "2024"
-description = "Keeps an independent record of the tokens Claude uses"
+description = "Keeps an independent record of the tokens Claude Code and Codex use"
 license = "MIT"
 publish = false
 
 [dependencies]
+bpe-openai = "0.3.3"
 chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
 clap = { version = "4.6.10", features = ["derive"] }
 http-body-util = "0.1.5"
@@ -19,6 +20,7 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
 tokio = { version = "1.55.0", features = ["rt", "net", "signal", "macros", "time", "process", "io-util"] }
 tokio-rustls = { version = "0.26.6", default-features = false }
+toml_edit = "0.25.22"
 
 [dev-dependencies]
 socket2 = { version = "0.6.7", features = ["all"] }
