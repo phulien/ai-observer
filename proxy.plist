@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Keeps the proxy running on a Mac, from login on. `make start` installs it. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>ai-observer.proxy</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/bin/sh</string>
+		<string>-c</string>
+		<string>cd "$HOME/Library/Application Support/ai-observer" &amp;&amp; exec ./ai-observer serve &gt;&gt;proxy.log 2&gt;&amp;1</string>
+	</array>
+	<key>KeepAlive</key>
+	<true/>
+	<!-- Each connection needs two, and the usual limit is only 256. -->
+	<key>SoftResourceLimits</key>
+	<dict>
+		<key>NumberOfFiles</key>
+		<integer>4096</integer>
+	</dict>
+</dict>
+</plist>

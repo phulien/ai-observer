@@ -1,0 +1,23 @@
+def merge_orders(orders, prices, *, currency="USD", skip_empty=True):
+    totals = {}
+    for order_id, lines in sorted(orders.items()):
+        if skip_empty and not lines:
+            continue
+        subtotal = 0.0
+        for sku, quantity in lines:
+            if sku not in prices:
+                raise KeyError(f"Unknown SKU: {sku!r} in order {order_id}")
+            subtotal += prices[sku] * quantity
+        discount = 0.15 if subtotal >= 1000 else 0.05 if subtotal >= 250 else 0
+        totals[order_id] = {
+            "subtotal": round(subtotal, 2),
+            "discount": round(subtotal * discount, 2),
+            "total": round(subtotal * (1 - discount), 2),
+            "currency": currency,
+        }
+    return totals
+
+
+if __name__ == "__main__":
+    demo = {"A-1001": [("pen", 12), ("desk", 1)], "A-1002": [], "B-2040": [("lamp", 3)]}
+    print(merge_orders(demo, {"pen": 1.25, "desk": 349.0, "lamp": 42.5}))
