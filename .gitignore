@@ -1,0 +1,9 @@
+/target
+
+# Usage data stays on this computer
+*.db
+*.db-shm
+*.db-wal
+*.jsonl
+
+.DS_Store

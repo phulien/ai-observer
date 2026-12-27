@@ -1,0 +1,14 @@
+# The proxy's certificate. Only Claude Code and Node programs that it runs
+# trust it. It is valid only for this server and can't sign other certificates.
+[req]
+prompt = no
+distinguished_name = name
+x509_extensions = limits
+
+[name]
+CN = api.anthropic.com
+
+[limits]
+subjectAltName = DNS:api.anthropic.com
+basicConstraints = critical, CA:FALSE
+extendedKeyUsage = serverAuth

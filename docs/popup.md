@@ -1,0 +1,48 @@
+# The popup
+
+The popup floats above your other windows and never takes the keyboard.
+
+<img src="popup.png" width="310" alt="A small window with bars for today's input, cached and output tokens">
+
+## Use it
+
+- Click the popup to see it clearly. It is see-through until then, and again when the mouse leaves.
+- After that click, click the name for another model, or the period for another period.
+- Also after that click, click the arrow in the top right corner to [set all numbers to zero](#what-counts).
+- Also after that click, hold the mouse over a part to read what it means and the exact number.
+- Drag it to another place.
+- Click the gauge icon in the menu bar to hide it or to show it again.
+- Right-click it to hide or close it. If you close it, it opens again at the next login, or when you run `make start`.
+
+## What it shows
+
+| Part                 | Meaning                                                                                                      |
+|----------------------|--------------------------------------------------------------------------------------------------------------|
+| Face                 | Awake while Claude works, and worried if there is a warning                                                  |
+| Verified             | The share of the calls that the proxy saw. "log only" means that the numbers come only from Claude's own log |
+| Input                | New text that was sent to Claude, also from files and tools                                                  |
+| Cached               | Earlier text that Claude read again. Each call reads the whole conversation, so this number grows fast       |
+| Output               | Claude's replies. The lighter part is thinking                                                               |
+| Characters per token | How much text one token stands for, in the new text (`in`) and in the replies (`out`)                        |
+| Last call            | The new input and the output of the last call                                                                |
+
+The numbers are tokens. `k` is a thousand and `M` is a million. A full bar is your busiest session or day in 30 days, your busiest week in 90 days, or your busiest month in a year.
+
+For today and all models, the text over the Input and Output bars also shows where the day is likely to end. This needs 14 days in a row with token-recount on. A stop or a reset starts these 14 days again.
+
+## What counts
+
+The popup and the [reports](reports.md) count only the calls from `make start` to `make stop`. If you restart your Mac or update token-recount with `make start`, it counts on.
+
+The arrow in the top right corner resets the popup and the reports. All numbers go to zero and count only from that moment, as after the first `make start`. The older calls stay in the [database](data.md), but they do not count any more.
+
+## Warnings
+
+With a warning, the face is worried and the popup is easier to see. Hold the mouse over the face to read the reason:
+
+- The proxy is not running.
+- The same text costs more or fewer tokens than before.
+- The log and the server had different numbers for a call in the last hour.
+- A reply was cut off in the last hour. The server reports too few tokens for it.
+- Some lines in Claude's log could not be read, so the totals can be too low.
+- The program that sends the numbers to the popup stopped. The popup starts it again.
