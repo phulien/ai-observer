@@ -22,7 +22,7 @@ The reports count the same calls as the popup: only those from `make start` to `
 
 Some calls send the whole conversation (`all`). Others send only what is `new`, and then both counts show only that part. A `?` means that the proxy did not see the call before it, or that the reply to that call was cut off.
 
-Our own count is an estimate, because Claude's tokenizer is not public. The server usually counts 1.2 to 1.5 times as many tokens.
+Claude's tokenizer is not public, so our own count uses the pieces and rules of [ctok](https://github.com/sanderland/ctok), an unofficial copy of it. The server counts more, because it adds hidden tokens around each message and tool call. This matters most in small calls.
 
 The last column compares the log with the server: `same`, `differs` or `missing`. Claude Code does not log every call. The column also marks a reply that was cut off, because the server's number for it is too low.
 

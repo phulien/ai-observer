@@ -83,6 +83,15 @@ CREATE TABLE IF NOT EXISTS checks (
     tokens INTEGER NOT NULL,
     PRIMARY KEY (ts_ms, alias, text)
 );
+-- the checks where a text costs more or fewer tokens than before
+-- Compares only checks that sent the same amount of text. The fixed part
+-- can move by a token or so, because it holds the date.
+CREATE TEMP VIEW changed AS
+SELECT * FROM (SELECT *, LAG(tokens) OVER earlier AS tokens_before,
+                   LAG(model) OVER earlier AS model_before
+               FROM checks WINDOW earlier AS
+                   (PARTITION BY alias, text, chars ORDER BY ts_ms))
+WHERE ABS(tokens - tokens_before) * 100 > tokens_before;
 -- when ai-observer was on
 CREATE TABLE IF NOT EXISTS runs (
     start_ms INTEGER PRIMARY KEY,

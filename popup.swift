@@ -2,6 +2,7 @@
 // It only draws the numbers that `ai-observer watch` prints.
 
 import AppKit
+import Charts
 import SwiftUI
 
 struct Usage: Decodable {
@@ -9,6 +10,21 @@ struct Usage: Decodable {
     var new = 0, cached = 0, response = 0, thinking = 0
     var most_new = 0, most_cached = 0, most_response = 0
     var sent_rate, received_rate: Double?
+    var chart: [Column] = []
+}
+
+struct Column: Decodable {
+    let ts_ms, new, cached, response, thinking: Int
+}
+
+struct Rate: Decodable {
+    let ts_ms: Int
+    let sent, received: Double?
+}
+
+struct Change: Decodable {
+    let ts_ms: Int
+    let model: String?
 }
 
 struct Period: Decodable {
@@ -29,14 +45,20 @@ struct Snapshot: Decodable {
     let periods: [Period]
     let likely: Likely?
     let last: LastCall?
+    let rates: [String: [Rate]]
+    let changes: [Change]
     let warnings: [String]
 }
+
+/// The part of the popup whose chart is open.
+enum Part { case new, cached, response, rate }
 
 final class Numbers: ObservableObject {
     @Published var snapshot: Snapshot?
     @Published var running = true
     @Published var working = false
     @Published var open = false  // solid, and its parts react to the mouse
+    @Published var part: Part?
     @Published var period = UserDefaults.standard.string(forKey: "period")
         ?? "Today"
     @Published var model = UserDefaults.standard.string(forKey: "model") ?? ""
@@ -148,8 +170,206 @@ func short(_ n: Int) -> String {
     }
 }
 
-func rate(_ value: Double?) -> String {
-    value.map { String(format: "%.1f", $0) } ?? "?"
+func rate(_ value: Double?, digits: Int = 1) -> String {
+    value.map { String(format: "%.\(digits)f", $0) } ?? "?"
+}
+
+/// Weeks start on Monday, as in the reports.
+let calendar = Calendar(identifier: .iso8601)
+
+func date(_ ts_ms: Int) -> Date {
+    Date(timeIntervalSince1970: Double(ts_ms) / 1000)
+}
+
+/// The tokens of one part of the popup, by hour or by day.
+struct TokenChart: View {
+    let period: String
+    let columns: [Column]
+    let value: KeyPath<Column, Int>
+    var lighter: KeyPath<Column, Int>?
+    let color: Color
+
+    var body: some View {
+        let unit = unit
+        let sums = Dictionary(grouping: columns) {
+            calendar.dateInterval(of: unit, for: date($0.ts_ms))!.start
+        }.mapValues { columns in
+            (all: columns.reduce(0) { $0 + $1[keyPath: value] },
+             lighter: lighter.map { part in
+                 columns.reduce(0) { $0 + $1[keyPath: part] }
+             } ?? 0)
+        }
+        let most = sums.values.map(\.all).max() ?? 0
+        VStack(alignment: .leading, spacing: 6) {
+            Text(unit == .hour ? "Tokens by hour" : "Tokens by day")
+                .foregroundStyle(.secondary)
+            Chart(sums.keys.sorted(), id: \.self) { start in
+                let sum = sums[start]!
+                BarMark(x: .value("Time", start, unit: unit),
+                        y: .value("Tokens", sum.all - sum.lighter))
+                    .foregroundStyle(color)
+                BarMark(x: .value("Time", start, unit: unit),
+                        y: .value("Thinking", sum.lighter))
+                    .foregroundStyle(color.opacity(0.45))
+            }
+            .chartXScale(domain: range(unit))
+            .chartYScale(domain: 0...max(most, 4))  // whole numbers only
+            .chartYAxis {
+                AxisMarks(values: .automatic(desiredCount: 3)) { mark in
+                    AxisGridLine()
+                    AxisValueLabel(short(mark.as(Int.self) ?? 0))
+                }
+            }
+            .explained(sums.mapValues { "\($0.all.formatted()) tokens" },
+                       unit: unit)
+            .frame(height: 90)
+        }
+    }
+
+    /// A long session has too many hours.
+    private var unit: Calendar.Component {
+        if period == "Week" || period == "Month" { return .day }
+        let first = columns.first?.ts_ms ?? 0, last = columns.last?.ts_ms ?? 0
+        return last - first > 2 * 86_400_000 ? .day : .hour
+    }
+
+    /// The whole period, or a session and at least the 8 hours up to its end.
+    private func range(_ unit: Calendar.Component) -> ClosedRange<Date> {
+        let whole: Calendar.Component? = switch period {
+        case "Today": .day
+        case "Week": .weekOfYear
+        case "Month": .month
+        default: nil
+        }
+        if let whole {
+            let all = calendar.dateInterval(of: whole, for: Date())!
+            return all.start...all.end
+        }
+        let first = columns.first.map { date($0.ts_ms) } ?? Date()
+        let last = columns.last.map { date($0.ts_ms) } ?? Date()
+        let start = calendar.dateInterval(of: unit, for: first)!.start
+        let end = calendar.dateInterval(of: unit, for: last)!.end
+        return min(start, calendar.date(byAdding: unit, value: -8, to: end)!)
+            ... end
+    }
+}
+
+/// Characters per token by day. An orange line marks a day when the same text
+/// started to cost more or fewer tokens.
+struct RateChart: View {
+    let rates: [Rate]
+    let changes: [Change]
+
+    var body: some View {
+        let today = calendar.dateInterval(of: .day, for: Date())!
+        let days = rates.map { calendar.startOfDay(for: date($0.ts_ms)) }
+        let week = calendar.date(byAdding: .day, value: -6, to: today.start)!
+        let start = min(days.first ?? week, week)
+        let changed = Set(changes.map {
+            calendar.startOfDay(for: date($0.ts_ms))
+        }).filter { $0 >= start }
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("Characters per token by day")
+                Spacer()
+                Text("● in").foregroundStyle(.blue)
+                Text("● out").foregroundStyle(.green)
+            }
+            .foregroundStyle(.secondary)
+            Chart {
+                ForEach(changed.sorted(), id: \.self) { day in
+                    RuleMark(x: .value("Day", day, unit: .day))
+                        .foregroundStyle(.orange)
+                }
+                ForEach(Array(zip(days, rates)), id: \.0) { day, rate in
+                    if let sent = rate.sent {
+                        line(day, sent, "in")
+                    }
+                    if let received = rate.received {
+                        line(day, received, "out")
+                    }
+                }
+            }
+            .chartForegroundStyleScale(["in": .blue, "out": .green])
+            .chartLegend(.hidden)
+            .chartXScale(domain: start...today.end)
+            .chartYScale(domain: .automatic(includesZero: false))
+            .chartYAxis {
+                AxisMarks(values: .automatic(desiredCount: 3)) { mark in
+                    AxisGridLine()
+                    AxisValueLabel(rate(mark.as(Double.self), digits: 2))
+                }
+            }
+            .explained(texts(days, changed), unit: .day)
+            .frame(height: 90)
+        }
+    }
+
+    @ChartContentBuilder
+    private func line(
+        _ day: Date, _ value: Double, _ name: String
+    ) -> some ChartContent {
+        LineMark(x: .value("Day", day, unit: .day),
+                 y: .value("Characters", value))
+            .foregroundStyle(by: .value("Text", name))
+        PointMark(x: .value("Day", day, unit: .day),
+                  y: .value("Characters", value))
+            .foregroundStyle(by: .value("Text", name))
+            .symbolSize(12)
+    }
+
+    private func texts(_ days: [Date], _ changed: Set<Date>) -> [Date: String] {
+        var texts: [Date: String] = [:]
+        for (day, rates) in zip(days, rates) {
+            texts[day] = "\(rate(rates.sent, digits: 2)) in · "
+                + "\(rate(rates.received, digits: 2)) out"
+        }
+        for day in changed {
+            texts[day] = [texts[day], "The same text costs more or fewer "
+                + "tokens than before."].compactMap { $0 }
+                .joined(separator: "\n")
+        }
+        return texts
+    }
+}
+
+extension View {
+    /// Shows a text for each hour or day of a chart, under the mouse.
+    func explained(
+        _ texts: [Date: String], unit: Calendar.Component
+    ) -> some View {
+        chartOverlay { chart in
+            GeometryReader { space in
+                let plot = chart.plotFrame.map { space[$0] } ?? .zero
+                ForEach(texts.keys.sorted(), id: \.self) { start in
+                    let end = calendar.dateInterval(of: unit, for: start)!.end
+                    let left = chart.position(forX: start) ?? 0
+                    let right = chart.position(forX: end) ?? left
+                    let time = unit == .hour
+                        ? start.formatted(date: .omitted, time: .shortened)
+                        : start.formatted(date: .abbreviated, time: .omitted)
+                    Color.clear.contentShape(Rectangle())
+                        .frame(width: max(right - left, 0),
+                               height: plot.height)
+                        .help("\(time): \(texts[start]!)")
+                        .offset(x: plot.minX + left, y: plot.minY)
+                }
+            }
+        }
+    }
+
+    /// Opens the chart of this part of the popup, or closes it.
+    func opens(_ part: Part, _ numbers: Numbers) -> some View {
+        contentShape(Rectangle())
+            .background {
+                RoundedRectangle(cornerRadius: 5)
+                    .fill(.quaternary.opacity(numbers.part == part ? 1 : 0))
+                    .padding(.horizontal, -5).padding(.vertical, -2)
+            }
+            .onTapGesture {
+                numbers.part = numbers.part == part ? nil : part
+            }
+    }
 }
 
 struct Bar: View {
@@ -178,7 +398,6 @@ struct Bar: View {
             Text(short(value)).monospacedDigit()
                 .frame(width: 52, alignment: .trailing)
         }
-        .contentShape(Rectangle())
     }
 }
 
@@ -213,16 +432,19 @@ struct Popup: View {
             }
             Bar(name: "Input", value: usage.new, most: usage.most_new,
                 color: .blue)
+                .opens(.new, numbers)
                 .help("\(usage.new.formatted()) tokens of new text sent to "
                     + "Claude.\n\(likely(0))\(full)")
             Bar(name: "Cached", value: usage.cached, most: usage.most_cached,
                 color: .gray)
+                .opens(.cached, numbers)
                 .help("\(usage.cached.formatted()) tokens of earlier text "
                     + "that Claude read again. Each call reads the whole "
                     + "conversation, so this grows fast.\n\(full)")
             Bar(name: "Output", value: usage.response,
                 most: usage.most_response, lighter: usage.thinking,
                 color: .green)
+                .opens(.response, numbers)
                 .help("\(usage.response.formatted()) tokens in Claude's "
                     + "replies, of which \(usage.thinking.formatted()) are "
                     + "thinking (lighter).\n\(likely(1))\(full)")
@@ -235,12 +457,13 @@ struct Popup: View {
                         .monospacedDigit()
                 }
                 .foregroundStyle(.secondary)
-                .contentShape(Rectangle())
+                .opens(.rate, numbers)
                 .help("How much text one of Anthropic's tokens stands for, "
                     + "in new text sent to Claude (also files and tool "
                     + "results) and in its replies. The lower, the more "
-                    + "tokens the same text costs.")
+                    + "tokens the same text costs.\nClick for a chart.")
             }
+            chart
             HStack {
                 if let last = numbers.snapshot?.last {
                     Text("Last call  +\(short(last.new)) / "
@@ -270,6 +493,28 @@ struct Popup: View {
         .contextMenu {
             Button("Hide") { panel.toggle() }
             Button("Close") { NSApp.terminate(nil) }
+        }
+    }
+
+    @ViewBuilder private var chart: some View {
+        let usage = numbers.usage
+        switch numbers.part {
+        case .new:
+            TokenChart(period: numbers.period, columns: usage.chart,
+                       value: \.new, color: .blue)
+        case .cached:
+            TokenChart(period: numbers.period, columns: usage.chart,
+                       value: \.cached, color: .gray)
+        case .response:
+            TokenChart(period: numbers.period, columns: usage.chart,
+                       value: \.response, lighter: \.thinking, color: .green)
+        case .rate where usage.received_rate != nil:
+            RateChart(
+                rates: numbers.snapshot?.rates[numbers.model] ?? [],
+                changes: numbers.snapshot?.changes.filter {
+                    numbers.model == "" || $0.model == numbers.model
+                } ?? [])
+        default: EmptyView()
         }
     }
 
@@ -304,7 +549,7 @@ struct Popup: View {
         case "Month": "month in a year"
         default: "day in 30 days"
         }
-        return "A full bar is the busiest \(period)."
+        return "A full bar is the busiest \(period). Click for a chart."
     }
 
     private var face: String {
@@ -337,6 +582,21 @@ func fade() {
     }
 }
 
+/// Where the popup's top edge is after it moved up to make room for a chart,
+/// and how far it moved.
+var lifted = (top: 0.0, by: 0.0)
+
+/// The popup grows downward when a chart opens. If it would leave the screen,
+/// it moves up, and back when the chart closes, unless you moved it since.
+func keepOnScreen() {
+    guard let screen = panel.screen?.visibleFrame else { return }
+    let moved = abs(panel.frame.maxY - lifted.top) > 1
+    let bottom = panel.frame.minY - (moved ? 0 : lifted.by)
+    let by = max(screen.minY - bottom, 0)
+    panel.setFrameOrigin(NSPoint(x: panel.frame.minX, y: bottom + by))
+    lifted = (panel.frame.maxY, by)
+}
+
 // Explain things almost at once. The usual wait is more than a second.
 UserDefaults.standard.register(defaults: ["NSInitialToolTipDelay": 100])
 
@@ -362,6 +622,9 @@ if let edge = panel.screen?.visibleFrame.maxX {
     let x = min(panel.frame.minX, edge - view.fittingSize.width)
     panel.setFrameOrigin(NSPoint(x: x, y: panel.frame.minY))
 }
+NotificationCenter.default.addObserver(
+    forName: NSWindow.didResizeNotification, object: panel, queue: nil
+) { _ in keepOnScreen() }
 fade()
 panel.orderFrontRegardless()
 Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { _ in fade() }
