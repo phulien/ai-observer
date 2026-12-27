@@ -3,6 +3,7 @@ name = "ai-observer"
 version = "0.1.0"
 edition = "2024"
 description = "Keeps an independent record of the tokens Claude uses"
+license = "MIT"
 publish = false
 
 [dependencies]
