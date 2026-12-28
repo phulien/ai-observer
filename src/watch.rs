@@ -14,37 +14,34 @@ use serde::Serialize;
 use crate::reports::{self, Likely};
 use crate::store::{self, Result, TEXT};
 
-/// Name, how to group the days, the current group, how many days to look back
-/// for the busiest one, and what one column of the chart holds.
-const PERIODS: [(&str, &str, &str, i64, &str); 4] = [
+/// Name, how to group the days, the current group, and how many days to look
+/// back for the busiest one.
+const PERIODS: [(&str, &str, &str, i64); 4] = [
     (
         "Session",
         "session",
         "(SELECT session FROM calls WHERE session IS NOT NULL
           ORDER BY ts_ms DESC LIMIT 1)",
         30,
-        "day, hour",
     ),
-    ("Today", "day", "date('now', 'localtime')", 30, "day, hour"),
+    ("Today", "day", "date('now', 'localtime')", 30),
     (
         "Week",
         "date(day, 'weekday 0', '-6 days')",
         "date('now', 'localtime', 'weekday 0', '-6 days')",
         90,
-        "day",
     ),
     (
         "Month",
         "strftime('%Y-%m', day)",
         "strftime('%Y-%m', 'now', 'localtime')",
         365,
-        "day",
     ),
 ];
 
-/// The sums of all hours. Each one is there for its own model, for its agent,
+/// The sums of all days. Each one is there for its own model, for its agent,
 /// and with an empty name for all models together.
-const HOURS: &str = "
+const SUMS: &str = "
     (SELECT CASE part WHEN 0 THEN '' WHEN 1 THEN agent ELSE model END AS name,
          *
      FROM (SELECT * FROM finished UNION ALL SELECT * FROM recent),
@@ -58,8 +55,8 @@ struct Snapshot {
     last: Option<Last>,
     /// Where today is likely to end, for all models together.
     likely: Option<Likely>,
-    /// Characters per token for each of these names, by day.
-    rates: BTreeMap<String, Vec<Rate>>,
+    /// The last 30 days for each of these names, without the empty ones.
+    days: BTreeMap<String, Vec<Day>>,
     /// When the same text started to cost more or fewer tokens.
     changes: Vec<Change>,
     warnings: Vec<String>,
@@ -90,25 +87,19 @@ struct Usage {
     /// Characters per token, if the proxy saw any calls.
     sent_rate: Option<f64>,
     received_rate: Option<f64>,
-    /// The same tokens by hour or by day, without the empty ones.
-    chart: Vec<Column>,
 }
 
 #[derive(Serialize)]
-struct Column {
+struct Day {
     /// The first call in it.
     ts_ms: i64,
     new: i64,
     cached: i64,
     response: i64,
     thinking: i64,
-}
-
-#[derive(Serialize)]
-struct Rate {
-    ts_ms: i64,
-    sent: Option<f64>,
-    received: Option<f64>,
+    /// Characters per token, if the proxy saw any calls.
+    sent_rate: Option<f64>,
+    received_rate: Option<f64>,
 }
 
 #[derive(Serialize)]
@@ -184,14 +175,14 @@ fn snapshot(
         db.execute_batch(&format!(
             "DROP TABLE IF EXISTS finished;
              CREATE TEMP TABLE finished AS {}",
-            hourly(0, yesterday)
+            daily(0, yesterday)
         ))?;
         *finished = Some((since, yesterday));
     }
     db.execute_batch(&format!(
         "DROP TABLE IF EXISTS recent;
          CREATE TEMP TABLE recent AS {}",
-        hourly(yesterday, i64::MAX)
+        daily(yesterday, i64::MAX)
     ))?;
 
     let last = db
@@ -208,10 +199,10 @@ fn snapshot(
             })
         })
         .optional()?;
-    let periods = PERIODS.map(|(name, group, current, days, column)| {
+    let periods = PERIODS.map(|(name, group, current, days)| {
         Ok(Period {
             name,
-            models: usage(db, group, current, days, column)?,
+            models: usage(db, group, current, days)?,
         })
     });
     Ok(Snapshot {
@@ -219,23 +210,22 @@ fn snapshot(
         periods: periods.into_iter().collect::<Result<_>>()?,
         last,
         likely: reports::likely(db, now)?,
-        rates: rates(db)?,
+        days: days(db)?,
         changes: changes(db)?,
         warnings: reports::warnings(db)?,
     })
 }
 
-/// Adds up the calls between two moments, by hour, session, agent and model.
-fn hourly(from: i64, to: i64) -> String {
+/// Adds up the calls between two moments, by day, session, agent and model.
+fn daily(from: i64, to: i64) -> String {
     format!(
         "SELECT date(ts_ms / 1000, 'unixepoch', 'localtime') AS day,
-             strftime('%H', ts_ms / 1000, 'unixepoch', 'localtime') AS hour,
              MIN(ts_ms) AS ts_ms, session, agent,
              COALESCE(model, 'unknown') AS model, COUNT(*) AS calls,
              SUM(verified) AS verified, SUM(new) AS new, SUM(cached) AS cached,
              SUM(response) AS response, SUM(thinking) AS thinking, {TEXT}
          FROM totals WHERE totals.ts_ms >= {from} AND totals.ts_ms < {to}
-         GROUP BY day, hour, session, agent, model"
+         GROUP BY day, session, agent, model"
     )
 }
 
@@ -245,7 +235,6 @@ fn usage(
     group: &str,
     current: &str,
     days: i64,
-    column: &str,
 ) -> Result<BTreeMap<String, Usage>> {
     let sql = format!(
         "WITH sums AS (
@@ -256,7 +245,7 @@ fn usage(
                  1.0 * SUM(sent_chars) / SUM(sent_tokens) AS sent_rate,
                  1.0 * SUM(received_chars) / SUM(received_tokens)
                      AS received_rate
-             FROM {HOURS}
+             FROM {SUMS}
              WHERE period IS NOT NULL
                  AND day > date('now', 'localtime', '-{days} days')
              GROUP BY period, name
@@ -285,56 +274,42 @@ fn usage(
                     most_response: r.get("most_response")?,
                     sent_rate: r.get("sent_rate")?,
                     received_rate: r.get("received_rate")?,
-                    chart: Vec::new(),
                 },
             ))
         })?
         .collect::<rusqlite::Result<_>>()?;
     models.entry(String::new()).or_default();
-
-    let sql = format!(
-        "SELECT name, MIN(ts_ms), SUM(new), SUM(cached), SUM(response),
-             SUM(thinking)
-         FROM {HOURS}
-         WHERE {group} = {current}
-             AND day > date('now', 'localtime', '-{days} days')
-         GROUP BY name, {column} ORDER BY 2"
-    );
-    let mut columns = db.prepare_cached(&sql)?;
-    let mut columns = columns.query([])?;
-    while let Some(r) = columns.next()? {
-        let name: String = r.get(0)?;
-        models.entry(name).or_default().chart.push(Column {
-            ts_ms: r.get(1)?,
-            new: r.get(2)?,
-            cached: r.get(3)?,
-            response: r.get(4)?,
-            thinking: r.get(5)?,
-        });
-    }
     Ok(models)
 }
 
-/// Characters per token on each of the last 30 days that the proxy saw.
-fn rates(db: &Connection) -> Result<BTreeMap<String, Vec<Rate>>> {
+/// The usage on each of the last 30 days, for the charts.
+fn days(db: &Connection) -> Result<BTreeMap<String, Vec<Day>>> {
     let sql = format!(
-        "SELECT name, MIN(ts_ms), 1.0 * SUM(sent_chars) / SUM(sent_tokens),
+        "SELECT name, MIN(ts_ms) AS ts_ms, SUM(new) AS new,
+             SUM(cached) AS cached, SUM(response) AS response,
+             SUM(thinking) AS thinking,
+             1.0 * SUM(sent_chars) / SUM(sent_tokens) AS sent_rate,
              1.0 * SUM(received_chars) / SUM(received_tokens)
-         FROM {HOURS}
+                 AS received_rate
+         FROM {SUMS}
          WHERE day > date('now', 'localtime', '-30 days')
-         GROUP BY name, day HAVING SUM(received_tokens) > 0 ORDER BY 2"
+         GROUP BY name, day ORDER BY day"
     );
-    let mut rates: BTreeMap<_, Vec<_>> = BTreeMap::new();
-    let mut days = db.prepare_cached(&sql)?;
-    let mut days = days.query([])?;
-    while let Some(r) = days.next()? {
-        rates.entry(r.get(0)?).or_default().push(Rate {
-            ts_ms: r.get(1)?,
-            sent: r.get(2)?,
-            received: r.get(3)?,
+    let mut days: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    let mut rows = db.prepare_cached(&sql)?;
+    let mut rows = rows.query([])?;
+    while let Some(r) = rows.next()? {
+        days.entry(r.get("name")?).or_default().push(Day {
+            ts_ms: r.get("ts_ms")?,
+            new: r.get("new")?,
+            cached: r.get("cached")?,
+            response: r.get("response")?,
+            thinking: r.get("thinking")?,
+            sent_rate: r.get("sent_rate")?,
+            received_rate: r.get("received_rate")?,
         });
     }
-    Ok(rates)
+    Ok(days)
 }
 
 fn changes(db: &Connection) -> Result<Vec<Change>> {
