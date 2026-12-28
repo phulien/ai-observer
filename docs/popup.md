@@ -8,7 +8,7 @@ The popup floats above your other windows and never takes the keyboard.
 
 - Click the popup to see it clearly. It is see-through until then, and again when the mouse leaves.
 - After that click, click the name for another agent or model, or the period for another period.
-- Also after that click, click a bar or the characters per token to open its [chart](#charts). Click it again to close the chart.
+- Also after that click, click a bar or `Chars/token` to open its [chart](#charts). Click it again to close the chart.
 - Also after that click, click the arrow in the top right corner to [set all numbers to zero](#what-counts).
 - Also after that click, hold the mouse over a part to read what it means and the exact number.
 - Drag it to another place.
@@ -17,15 +17,15 @@ The popup floats above your other windows and never takes the keyboard.
 
 ## What it shows
 
-| Part                 | Meaning                                                                                                         |
-|----------------------|-----------------------------------------------------------------------------------------------------------------|
-| Face                 | Awake while an agent works, and worried if there is a warning                                                   |
-| Verified             | The share of the calls that the proxy saw. "log only" means that the numbers come only from the agent's own log |
-| Input                | New text that was sent, also from files and tools                                                               |
-| Cached               | Earlier text that the model read again. Each call reads the whole conversation, so this number grows fast       |
-| Output               | The replies. The lighter part is thinking                                                                       |
-| Characters per token | How much text one token stands for, in the new text (`in`) and in the replies (`out`)                           |
-| Last call            | The new input and the output of the last call                                                                   |
+| Part        | Meaning                                                                                                         |
+|-------------|-----------------------------------------------------------------------------------------------------------------|
+| Face        | Awake while an agent works, and worried if there is a warning                                                   |
+| Verified    | The share of the calls that the proxy saw. "log only" means that the numbers come only from the agent's own log |
+| Input       | New text that was sent, also from files and tools                                                               |
+| Cached      | Earlier text that the model read again. Each call reads the whole conversation, so this number grows fast       |
+| Output      | The replies. The lighter part is thinking                                                                       |
+| Chars/token | Characters per token: how much text one token stands for, in the new text (`in`) and in the replies (`out`)     |
+| Last call   | The new input and the output of the last call                                                                   |
 
 `All models` holds Claude Code and Codex together. If you use both, there is also a sum for `Claude` and for `Codex`.
 
@@ -35,15 +35,9 @@ For today and all models, the text over the Input and Output bars also shows whe
 
 ## Charts
 
-The chart of a bar shows the same tokens over time, for the model and the period that you chose. The columns add up to the number next to the bar:
+Every chart shows the last 30 days, with one column or point per day, for the model that you chose. The period does not change the charts.
 
-| Period      | One column is                                          |
-|-------------|--------------------------------------------------------|
-| Session     | An hour, or a day if the session is longer than 2 days |
-| Today       | An hour                                                |
-| Week, Month | A day                                                  |
-
-The chart of the characters per token always shows days, up to the last 30. An orange line marks a day when the [daily check](daily-check.md) found that the same text costs more or fewer tokens. Without an orange line, a change usually means that the text was different, such as more code.
+In the chart of `Chars/token`, an orange line marks a day when the [daily check](daily-check.md) found that the same text costs more or fewer tokens. Without an orange line, a change usually means that the text was different, such as more code.
 
 Hold the mouse over a column or a day to read the exact numbers. If the chart does not fit on the screen, the popup moves up until you close the chart.
 

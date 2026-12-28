@@ -10,16 +10,13 @@ struct Usage: Decodable {
     var new = 0, cached = 0, response = 0, thinking = 0
     var most_new = 0, most_cached = 0, most_response = 0
     var sent_rate, received_rate: Double?
-    var chart: [Column] = []
 }
 
-struct Column: Decodable {
+struct Day: Decodable {
     let ts_ms, new, cached, response, thinking: Int
-}
+    let sent_rate, received_rate: Double?
 
-struct Rate: Decodable {
-    let ts_ms: Int
-    let sent, received: Double?
+    var start: Date { calendar.startOfDay(for: date(ts_ms)) }
 }
 
 struct Change: Decodable {
@@ -47,7 +44,7 @@ struct Snapshot: Decodable {
     let periods: [Period]
     let likely: Likely?
     let last: LastCall?
-    let rates: [String: [Rate]]
+    let days: [String: [Day]]  // the last 30, for the charts
     let changes: [Change]
     let warnings: [String]
 }
@@ -200,38 +197,34 @@ func date(_ ts_ms: Int) -> Date {
     Date(timeIntervalSince1970: Double(ts_ms) / 1000)
 }
 
-/// The tokens of one part of the popup, by hour or by day.
+/// What every chart shows, whatever the period of the bars is.
+func last30Days() -> ClosedRange<Date> {
+    let today = calendar.dateInterval(of: .day, for: Date())!
+    return calendar.date(byAdding: .day, value: -29, to: today.start)!
+        ... today.end
+}
+
+/// The tokens of one part of the popup by day.
 struct TokenChart: View {
-    let period: String
-    let columns: [Column]
-    let value: KeyPath<Column, Int>
-    var lighter: KeyPath<Column, Int>?
+    let days: [Day]
+    let value: KeyPath<Day, Int>
+    var lighter: KeyPath<Day, Int>?
     let color: Color
 
     var body: some View {
-        let unit = unit
-        let sums = Dictionary(grouping: columns) {
-            calendar.dateInterval(of: unit, for: date($0.ts_ms))!.start
-        }.mapValues { columns in
-            (all: columns.reduce(0) { $0 + $1[keyPath: value] },
-             lighter: lighter.map { part in
-                 columns.reduce(0) { $0 + $1[keyPath: part] }
-             } ?? 0)
-        }
-        let most = sums.values.map(\.all).max() ?? 0
+        let most = days.map { $0[keyPath: value] }.max() ?? 0
         VStack(alignment: .leading, spacing: 6) {
-            Text(unit == .hour ? "Tokens by hour" : "Tokens by day")
-                .foregroundStyle(.secondary)
-            Chart(sums.keys.sorted(), id: \.self) { start in
-                let sum = sums[start]!
-                BarMark(x: .value("Time", start, unit: unit),
-                        y: .value("Tokens", sum.all - sum.lighter))
+            Text("Tokens by day").foregroundStyle(.secondary)
+            Chart(days, id: \.ts_ms) { day in
+                let light = lighter.map { day[keyPath: $0] } ?? 0
+                BarMark(x: .value("Day", day.start, unit: .day),
+                        y: .value("Tokens", day[keyPath: value] - light))
                     .foregroundStyle(color)
-                BarMark(x: .value("Time", start, unit: unit),
-                        y: .value("Thinking", sum.lighter))
+                BarMark(x: .value("Day", day.start, unit: .day),
+                        y: .value("Thinking", light))
                     .foregroundStyle(color.opacity(0.45))
             }
-            .chartXScale(domain: range(unit))
+            .chartXScale(domain: last30Days())
             .chartYScale(domain: 0...max(most, 4))  // whole numbers only
             .chartYAxis {
                 AxisMarks(values: .automatic(desiredCount: 3)) { mark in
@@ -239,57 +232,29 @@ struct TokenChart: View {
                     AxisValueLabel(short(mark.as(Int.self) ?? 0))
                 }
             }
-            .explained(sums.mapValues { "\($0.all.formatted()) tokens" },
-                       unit: unit)
+            .explained(Dictionary(days.map {
+                ($0.start, "\($0[keyPath: value].formatted()) tokens")
+            }, uniquingKeysWith: { $1 }))
             .frame(height: 90)
         }
-    }
-
-    /// A long session has too many hours.
-    private var unit: Calendar.Component {
-        if period == "Week" || period == "Month" { return .day }
-        let first = columns.first?.ts_ms ?? 0, last = columns.last?.ts_ms ?? 0
-        return last - first > 2 * 86_400_000 ? .day : .hour
-    }
-
-    /// The whole period, or a session and at least the 8 hours up to its end.
-    private func range(_ unit: Calendar.Component) -> ClosedRange<Date> {
-        let whole: Calendar.Component? = switch period {
-        case "Today": .day
-        case "Week": .weekOfYear
-        case "Month": .month
-        default: nil
-        }
-        if let whole {
-            let all = calendar.dateInterval(of: whole, for: Date())!
-            return all.start...all.end
-        }
-        let first = columns.first.map { date($0.ts_ms) } ?? Date()
-        let last = columns.last.map { date($0.ts_ms) } ?? Date()
-        let start = calendar.dateInterval(of: unit, for: first)!.start
-        let end = calendar.dateInterval(of: unit, for: last)!.end
-        return min(start, calendar.date(byAdding: unit, value: -8, to: end)!)
-            ... end
     }
 }
 
 /// Characters per token by day. An orange line marks a day when the same text
 /// started to cost more or fewer tokens.
 struct RateChart: View {
-    let rates: [Rate]
+    let days: [Day]
     let changes: [Change]
 
     var body: some View {
-        let today = calendar.dateInterval(of: .day, for: Date())!
-        let days = rates.map { calendar.startOfDay(for: date($0.ts_ms)) }
-        let week = calendar.date(byAdding: .day, value: -6, to: today.start)!
-        let start = min(days.first ?? week, week)
+        let range = last30Days()
+        let days = days.filter { $0.received_rate != nil }
         let changed = Set(changes.map {
             calendar.startOfDay(for: date($0.ts_ms))
-        }).filter { $0 >= start }
+        }).filter { range.contains($0) }
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("Characters per token by day")
+                Text("Chars/token by day")
                 Spacer()
                 Text("● in").foregroundStyle(.blue)
                 Text("● out").foregroundStyle(.green)
@@ -300,18 +265,18 @@ struct RateChart: View {
                     RuleMark(x: .value("Day", day, unit: .day))
                         .foregroundStyle(.orange)
                 }
-                ForEach(Array(zip(days, rates)), id: \.0) { day, rate in
-                    if let sent = rate.sent {
-                        line(day, sent, "in")
+                ForEach(days, id: \.ts_ms) { day in
+                    if let sent = day.sent_rate {
+                        line(day.start, sent, "in")
                     }
-                    if let received = rate.received {
-                        line(day, received, "out")
+                    if let received = day.received_rate {
+                        line(day.start, received, "out")
                     }
                 }
             }
             .chartForegroundStyleScale(["in": .blue, "out": .green])
             .chartLegend(.hidden)
-            .chartXScale(domain: start...today.end)
+            .chartXScale(domain: range)
             .chartYScale(domain: .automatic(includesZero: false))
             .chartYAxis {
                 AxisMarks(values: .automatic(desiredCount: 3)) { mark in
@@ -319,7 +284,7 @@ struct RateChart: View {
                     AxisValueLabel(rate(mark.as(Double.self), digits: 2))
                 }
             }
-            .explained(texts(days, changed), unit: .day)
+            .explained(texts(days, changed))
             .frame(height: 90)
         }
     }
@@ -337,11 +302,11 @@ struct RateChart: View {
             .symbolSize(12)
     }
 
-    private func texts(_ days: [Date], _ changed: Set<Date>) -> [Date: String] {
+    private func texts(_ days: [Day], _ changed: Set<Date>) -> [Date: String] {
         var texts: [Date: String] = [:]
-        for (day, rates) in zip(days, rates) {
-            texts[day] = "\(rate(rates.sent, digits: 2)) in · "
-                + "\(rate(rates.received, digits: 2)) out"
+        for day in days {
+            texts[day.start] = "\(rate(day.sent_rate, digits: 2)) in · "
+                + "\(rate(day.received_rate, digits: 2)) out"
         }
         for day in changed {
             texts[day] = [texts[day], "The same text costs more or fewer "
@@ -353,24 +318,21 @@ struct RateChart: View {
 }
 
 extension View {
-    /// Shows a text for each hour or day of a chart, under the mouse.
-    func explained(
-        _ texts: [Date: String], unit: Calendar.Component
-    ) -> some View {
+    /// Shows a text for each day of a chart, under the mouse.
+    func explained(_ texts: [Date: String]) -> some View {
         chartOverlay { chart in
             GeometryReader { space in
                 let plot = chart.plotFrame.map { space[$0] } ?? .zero
                 ForEach(texts.keys.sorted(), id: \.self) { start in
-                    let end = calendar.dateInterval(of: unit, for: start)!.end
+                    let end = calendar.dateInterval(of: .day, for: start)!.end
                     let left = chart.position(forX: start) ?? 0
                     let right = chart.position(forX: end) ?? left
-                    let time = unit == .hour
-                        ? start.formatted(date: .omitted, time: .shortened)
-                        : start.formatted(date: .abbreviated, time: .omitted)
+                    let day = start.formatted(
+                        date: .abbreviated, time: .omitted)
                     Color.clear.contentShape(Rectangle())
                         .frame(width: max(right - left, 0),
                                height: plot.height)
-                        .help("\(time): \(texts[start]!)")
+                        .help("\(day): \(texts[start]!)")
                         .offset(x: plot.minX + left, y: plot.minY)
                 }
             }
@@ -469,7 +431,7 @@ struct Popup: View {
                     + "thinking (lighter).\n\(likely(1))\(full)")
             if usage.received_rate != nil {
                 HStack {
-                    Text("Characters per token")
+                    Text("Chars/token")
                     Spacer()
                     Text("\(rate(usage.sent_rate)) in · "
                         + "\(rate(usage.received_rate)) out")
@@ -477,10 +439,11 @@ struct Popup: View {
                 }
                 .foregroundStyle(.secondary)
                 .opens(.rate, numbers)
-                .help("How much text one of the server's tokens stands for, "
-                    + "in new text that was sent (also files and tool "
-                    + "results) and in the replies. The lower, the more "
-                    + "tokens the same text costs.\nClick for a chart.")
+                .help("Characters per token: how much text one of the server's "
+                    + "tokens stands for, in new text that was sent (also "
+                    + "files and tool results) and in the replies. The "
+                    + "lower, the more tokens the same text costs.\n"
+                    + "Click for a chart.")
             }
             chart
             HStack {
@@ -516,20 +479,18 @@ struct Popup: View {
     }
 
     @ViewBuilder private var chart: some View {
-        let usage = numbers.usage
+        let days = numbers.snapshot?.days[numbers.model] ?? []
         switch numbers.part {
         case .new:
-            TokenChart(period: numbers.period, columns: usage.chart,
-                       value: \.new, color: .blue)
+            TokenChart(days: days, value: \.new, color: .blue)
         case .cached:
-            TokenChart(period: numbers.period, columns: usage.chart,
-                       value: \.cached, color: .gray)
+            TokenChart(days: days, value: \.cached, color: .gray)
         case .response:
-            TokenChart(period: numbers.period, columns: usage.chart,
-                       value: \.response, lighter: \.thinking, color: .green)
-        case .rate where usage.received_rate != nil:
+            TokenChart(days: days, value: \.response, lighter: \.thinking,
+                       color: .green)
+        case .rate where numbers.usage.received_rate != nil:
             RateChart(
-                rates: numbers.snapshot?.rates[numbers.model] ?? [],
+                days: days,
                 changes: numbers.snapshot?.changes.filter {
                     numbers.model == "" || $0.model == numbers.model
                         || $0.model.map(agent) == numbers.model

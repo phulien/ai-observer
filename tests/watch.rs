@@ -84,24 +84,28 @@ fn the_popup_gets_new_numbers_until_it_closes() {
             Some("Week" | "Month") => (500, 50),
             _ => (140, 14),
         };
-        // The hour can change between the two calls.
-        let chart = models[""]["chart"].as_array().unwrap();
-        for (kind, sum) in [("new", 140), ("cached", 14), ("response", 14)] {
-            let columns = chart.iter().map(|c| c[kind].as_i64().unwrap());
-            assert_eq!(columns.sum::<i64>(), sum, "{period}");
-        }
         let expected = json!({
             "calls": 2, "verified": 0, "new": 140, "cached": 14,
             "response": 14, "thinking": 0,
             "most_new": most_new, "most_cached": 14,
             "most_response": most_response,
-            "sent_rate": null, "received_rate": null, "chart": chart,
+            "sent_rate": null, "received_rate": null,
         });
         assert_eq!(models[""], expected, "{period}");
     }
     assert_eq!(now["warnings"], json!([]));
 
-    assert_eq!(now["rates"], json!({}), "the proxy saw no calls");
+    // The charts show the last 30 days, so not the call of 40 days ago.
+    let days = now["days"].as_object().unwrap();
+    let names: Vec<_> = days.keys().collect();
+    assert_eq!(names, ["", "claude", "haiku", "opus"]);
+    // The day can change between the two calls.
+    let all = days[""].as_array().unwrap();
+    for (kind, sum) in [("new", 140), ("cached", 14), ("response", 14)] {
+        let tokens = all.iter().map(|day| day[kind].as_i64().unwrap());
+        assert_eq!(tokens.sum::<i64>(), sum, "{kind}");
+    }
+    assert!(all[0]["received_rate"].is_null(), "the proxy saw no calls");
     assert_eq!(now["changes"], json!([]));
 
     // The button on the popup sets all numbers to zero.
@@ -136,10 +140,10 @@ fn the_popup_gets_new_numbers_until_it_closes() {
         assert!(in_session || all["received_rate"] == 2.0, "{period}");
     }
 
-    let rates = now["rates"].as_object().unwrap();
-    assert_eq!(rates.keys().collect::<Vec<_>>(), ["", "claude", "opus"]);
-    assert_eq!(rates["opus"][0]["received"], 2.0);
-    assert!(rates["opus"][0]["sent"].is_null());
+    let days = now["days"].as_object().unwrap();
+    assert_eq!(days.keys().collect::<Vec<_>>(), ["", "claude", "opus"]);
+    assert_eq!(days["opus"][0]["received_rate"], 2.0);
+    assert!(days["opus"][0]["sent_rate"].is_null());
 
     // Each agent also has a sum of its own.
     observe("resp_1", "gpt");
